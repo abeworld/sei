@@ -165,8 +165,9 @@ export function pickDefaultChatgptModel(models: readonly Pick<ChatgptModel, 'slu
  * Sei surface is latency-bound). null = send no `reasoning` field (the model
  * listed no levels).
  */
-export function pickReasoningEffort(levels: readonly string[]): string | null {
+export function pickReasoningEffort(levels: readonly string[], mode: 'fast' | 'deep' = 'fast'): string | null {
   if (!levels.length) return null;
+  if (mode === 'deep') { for (const want of ['high', 'medium', 'xhigh', 'low', 'minimal', 'none']) if (levels.includes(want)) return want; }
   for (const want of ['low', 'minimal', 'none']) if (levels.includes(want)) return want;
   return levels[0] ?? null;
 }

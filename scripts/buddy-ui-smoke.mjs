@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const root = process.cwd();
-const mockIpc = `const config={enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:()=>()=>{},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[]}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{}};`;
+const mockIpc = `const config={enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={llmListModels:async()=>({models:[{id:'deliberate',label:'Deliberate model',vision:'yes'}]}),buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:()=>()=>{},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[]}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{}};`;
 const mocks = {
     '/lib/ipcClient.ts': mockIpc,
     '/lib/stores/useBackseatStore.ts': `export const useBackseatStore=fn=>fn({sourceName:'Offline test window'});export const backseatCapture=()=>({sendUserTick:async text=>{window.testInspect=text;}});`,
@@ -29,6 +29,13 @@ try {
     await page.getByRole('button', { name: 'Release focus (Ctrl+Alt+F)', exact: true }).waitFor();
     await page.getByRole('combobox', { name: 'Sociability', exact: true }).selectOption('chatty');
     await page.waitForFunction(() => window.testConfig?.sociability === 'chatty');
+    await page.getByRole('combobox', {name:'Local Whisper quality (next call)',exact:true}).selectOption('accurate');
+    await page.waitForFunction(()=>window.testConfig?.localWhisperQuality==='accurate');
+    await page.getByRole('combobox', {name:'Game-help reasoning',exact:true}).selectOption('adaptive');
+    await page.getByRole('combobox', {name:'ChatGPT model for deeper game help',exact:true}).selectOption('deliberate');
+    await page.waitForFunction(()=>window.testConfig?.strategyModel==='deliberate');
+    await page.getByRole('button', {name:'Think through this question',exact:true}).click();
+    await page.waitForFunction(()=>window.testInspect?.startsWith('Think it through:'));
     await page.getByRole('checkbox', { name: /Push-to-talk/ }).check();
     await page.getByRole('button', { name: 'Talk to Buddy', exact: true }).click();
     await page.getByRole('button', { name: 'Finish talking', exact: true }).waitFor();

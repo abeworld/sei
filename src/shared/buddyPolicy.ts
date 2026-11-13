@@ -8,6 +8,9 @@ export const BuddyProfileSchema = z.object({
 });
 export const BuddyConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  localWhisperQuality: z.enum(["fast", "balanced", "accurate"]).default("balanced"),
+  strategyReasoning: z.enum(["adaptive", "standard"]).default("adaptive"),
+  strategyModel: z.string().max(120).default(""),
   sociability: z.enum(["quiet", "balanced", "chatty"]).default("balanced"),
   advice: z
     .enum(["on-request", "occasional", "proactive"])

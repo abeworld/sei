@@ -83,6 +83,8 @@ export async function localProviderKind(): Promise<ProviderKind> {
 export async function buildLocalProviderFor(
   kind: ProviderKind,
   modelOverride?: string,
+  reasoning: 'fast' | 'deep' = 'fast',
+  requireListedVision = false,
 ): Promise<LlmProvider> {
   if (kind === 'anthropic') {
     // The exact current BYOK path (or cloud, if that is what the backend says
@@ -98,7 +100,13 @@ export async function buildLocalProviderFor(
   if (kind === 'chatgpt') {
     // 261017 (issue #46): ChatGPT plan. The credential is main's OAuth
     // session (tokens never leave main); no api_key.bin involved.
-    const r = await resolveChatgptModel(modelOverride ?? entry.model);
+    // Alternate strategy models require a current account listing and explicit
+    // vision support. Preserve the ordinary route when catalog access is lost.
+    let r = await resolveChatgptModel(requireListedVision ? entry.model : modelOverride ?? entry.model, reasoning);
+    if (requireListedVision && modelOverride) {
+      const alternative = chatgptSession().cachedModels().find(m => m.slug === modelOverride);
+      if (alternative?.accepts_images === true) r = await resolveChatgptModel(modelOverride, reasoning);
+    }
     return { ...createChatgptProvider({
       model: r.model,
       reasoningEffort: r.reasoningEffort,
@@ -131,6 +139,7 @@ export async function buildLocalProviderFor(
  */
 export async function resolveChatgptModel(
   stored?: string,
+  reasoning: 'fast' | 'deep' = 'fast',
 ): Promise<{ model: string; reasoningEffort: string | null; vision: VisionVerdict }> {
   const s = chatgptSession();
   let catalog = s.cachedModels();
@@ -156,7 +165,7 @@ export async function resolveChatgptModel(
   const entry = catalog.find((m) => m.slug === model);
   return {
     model,
-    reasoningEffort: entry ? pickReasoningEffort(entry.reasoning_levels) : null,
+    reasoningEffort: entry ? pickReasoningEffort(entry.reasoning_levels, reasoning) : null,
     vision: chatgptModelVision(model, catalog),
   };
 }
@@ -166,11 +175,11 @@ export async function resolveChatgptModel(
  * call (like buildChatSdk always was), so a cloud<->local switch, provider
  * change, or JWT rotation is picked up with no long-lived state.
  */
-export async function buildLlmProvider(): Promise<LlmProvider> {
+export async function buildLlmProvider(options: { model?: string; reasoning?: 'fast' | 'deep' } = {}): Promise<LlmProvider> {
   const backend = await getAiBackendKind();
   if (backend === 'cloud-proxy') return createAnthropicProvider('cloud-proxy');
   const kind = await localProviderKind();
-  return buildLocalProviderFor(kind);
+  return buildLocalProviderFor(kind, kind === "chatgpt" ? options.model : undefined, options.reasoning, !!options.model && options.reasoning === "deep");
 }
 
 /**

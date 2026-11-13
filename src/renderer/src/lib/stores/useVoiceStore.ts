@@ -1946,7 +1946,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       };
 
       try {
+        const buddySpeechConfig = await sei.buddyGet?.(characterId).catch(() => null);
+        if (session !== mySession) return;
         dictation = await createDictation({
+          localWhisperQuality: buddySpeechConfig?.enabled ? buddySpeechConfig.localWhisperQuality ?? 'balanced' : undefined,
           language: chatLanguage,
           burstLanguage: burstLanguageFor(
             callCfg?.chat_language,

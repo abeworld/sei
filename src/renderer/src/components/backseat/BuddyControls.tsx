@@ -18,6 +18,8 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const [diag, setDiag] = useState<BuddyDiagnostics | null>(null), [notice, setNotice] = useState('');
     const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
     const [open, setOpen] = useState(initiallyOpen);
+    const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
+    useEffect(() => { void sei.llmListModels?.('chatgpt').then(r => setModels(r.models.filter(m=>m.vision !== 'no'))).catch(()=>{}); }, []);
     const c = cfg ?? BUDDY_DEFAULTS;
     const save = (patch: Partial<BuddyConfig>) => void useBuddyStore.getState().save(characterId, { ...c, ...patch });
     const focus = () => void useBuddyStore.getState().focus(characterId, !useBuddyStore.getState().configs[characterId]?.focus);
@@ -57,6 +59,12 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <button style={control} onClick={() => void backseatCapture()?.sendUserTick("Let's chat")}>Let's chat</button>
  <label style={label}><span><input type="checkbox" checked={c.pushToTalk} onChange={e => save({ pushToTalk: e.target.checked })}/> Push-to-talk (Ctrl+Alt+Space toggles input)</span></label>
  {c.pushToTalk && <button style={control} aria-pressed={held} onClick={() => useBuddyStore.setState({ pttHeld: !held })}>{held ? 'Finish talking' : 'Talk to Buddy'}</button>}
+ <label style={label}>Local Whisper quality (next call)<select style={control} value={c.localWhisperQuality ?? 'balanced'} onChange={e=>save({localWhisperQuality:e.target.value as BuddyConfig['localWhisperQuality']})}><option value="fast">Fast · Tiny</option><option value="balanced">Balanced · multilingual Base</option><option value="accurate">Accuracy · multilingual Small</option></select></label>
+ <p>Larger local models need a first-use download and may take longer. This changes recognition, not Buddy’s voice.</p>
+ <label style={label}>Game-help reasoning<select style={control} value={c.strategyReasoning ?? 'adaptive'} onChange={e=>save({strategyReasoning:e.target.value as BuddyConfig['strategyReasoning']})}><option value="adaptive">Adaptive · deeper for strategy questions</option><option value="standard">Standard · current model settings</option></select></label>
+ <label style={label}>ChatGPT model for deeper game help<select style={control} value={c.strategyModel ?? ''} onChange={e=>save({strategyModel:e.target.value})}><option value="">Current model · higher supported reasoning</option>{models.map(m=><option key={m.id} value={m.id}>{m.label??m.id}</option>)}</select></label>
+ <p>Only direct strategy questions escalate. Banter and trivia retain the normal model. Higher reasoning can take longer and consume more allowance. Other providers keep their existing route.</p>
+ <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`Think it through: ${question}`)}>Think through this question</button>
  <label style={label}><span><input type="checkbox" checked={c.clips} onChange={e => save({ clips: e.target.checked })}/> Record rolling clips (applies on next share)</span></label>
  <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
  <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>

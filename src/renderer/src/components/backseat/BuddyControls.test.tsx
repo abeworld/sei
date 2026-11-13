@@ -14,7 +14,7 @@ describe('Buddy controls rendered content', () => {
     it('renders independent controls, inspection, profiles, references and feedback', () => {
         useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true } } });
         const html = renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
-        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge'])
+        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question'])
             expect(html).toContain(label);
         expect(html).toContain('Pinned game window');
     });

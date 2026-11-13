@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   prewarms: 0,
   requests: [] as string[],
   replies: [] as string[],
+  contents: [] as Array<Array<{type:string; text?:string}>>,
+  routes: [] as unknown[],
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' } }));
@@ -32,7 +34,7 @@ vi.mock('../characterStore', () => ({
 vi.mock('../chat/sdk', () => ({ CHAT_TIMEOUT_MS: 1000 }));
 vi.mock('../llm', () => ({
   activeLlmVision: async () => 'yes',
-  buildLlmProvider: async () => ({
+  buildLlmProvider: async (route:unknown) => { h.routes.push(route); return ({
     kind: 'anthropic',
     model: 'test',
     call: async (req: { messages: Array<{ content: Array<{ type: string; text?: string }> }> }) => {
@@ -41,10 +43,11 @@ vi.mock('../llm', () => ({
       const kind = /saying this/.test(text) ? 'user' : 'screen';
       h.calls.push(kind);
       h.requests.push(text);
+      h.contents.push(last.content);
       const gate=h.modelGate;h.modelGate=null;if(gate)await gate.promise;
       return { content: [{ type: 'text', text: h.replies.shift() ?? `${kind} line` }], usage: {}, stopReason: 'end_turn' };
     },
-  }),
+  }); },
 }));
 vi.mock('../chat/chatPrompts', () => ({
   buildSystemBlocks: () => [],
@@ -103,10 +106,22 @@ function hold(): void {
 describe('integrated Buddy persistence and cancellation', () => {
  beforeEach(() => {
   vi.useFakeTimers({toFake:['Date']}); now+=100000;vi.setSystemTime(now);
-  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.appendGate=null;h.modelGate=null;
+  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.modelGate=null;
   initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
  afterEach(async()=>{h.appendGate?.release();await endBackseat(CH);vi.useRealTimers();});
+ it('strategy routes once to deeper reasoning but trivia stays normal',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await tick('user','What would be the best quest to do after this?');
+  expect(h.routes[0]).toMatchObject({reasoning:'deep'});
+  await tick('user','Ask me a trivia question');
+  expect(h.routes[1]).toEqual({});
+ });
+ it('native detail crops reach the model without a low-resolution montage',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await handleTick({characterId:CH,kind:'user',text:'What weapon am I having?',grid:'data:image/jpeg;base64,MONTAGE',capturedAt:now,frameAges:[],detail:{current:{dataUrl:'data:image/jpeg;base64,OVERVIEW',capturedAt:now,width:2560,height:1440,sourceWidth:3840,sourceHeight:2160,tiles:[{dataUrl:'data:image/jpeg;base64,NATIVE',capturedAt:now,width:2048,height:1152,x:0,y:0}]}}});
+  const serialized=JSON.stringify(h.contents[0]);expect(serialized).toContain('NATIVE');expect(serialized).toContain('CURRENT native text crop');expect(serialized).not.toContain('MONTAGE');
+ });
  it('manual interruption while a user history write is held prevents any late generated answer',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');hold();
   const pending=tick('user','what is this item');await flush();
