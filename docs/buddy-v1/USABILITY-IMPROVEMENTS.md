@@ -10,7 +10,7 @@ The call's Buddy panel now shows the latest recognized words and an editable Cor
 
 ### Inspect a chosen area
 
-Choose screen region freezes one frame from the stream already selected for sharing. It does not open another source picker or request a new capture permission. A larger preview supports drag selection and keyboard percentage fields. Send selected region sends the overview plus native selected-area crop(s), labelled with the original timestamp and as frozen evidence, through the existing single turn arbiter. Up to four crops are used for a large selection; small tooltips remain one native crop. No model call is made by opening a preview or changing the rectangle.
+Ctrl+Alt+Shift+I freezes a preview while the pointer remains over a game tooltip; the Choose screen region button is the alternative. This freezes one frame from the stream already selected for sharing. It does not open another source picker or request a new capture permission. A larger preview supports drag selection and keyboard percentage fields. Send selected region sends the overview plus native selected-area crop(s), labelled with the original timestamp and as frozen evidence, through the existing single turn arbiter. Up to four crops are used for a large selection; small tooltips remain one native crop. No model call is made by opening a preview or changing the rectangle.
 
 The native canvas is disposed on explicit discard, completion, expiry (one minute), call/share changes, and profile edits. Async callbacks check source identity, full pinned-profile definition, local generation and expiry before sending. Snapshots are not written to disk or diagnostics. No new automatic screenshot stream or model loop was added. If an explicit request is dropped or fails, the preview remains available until its normal expiry; no automatic retry spends allowance. The app reports that failure instead of claiming an answer was sent.
 
@@ -24,7 +24,7 @@ Correction and inspection controls are near the top of the Buddy panel for acces
 
 - Typecheck passed.
 - Relevant regression selection: 60 files / 706 tests passed. Includes local inference concurrency/expiry, actual worker overload protocol, correction targeting/live-call guards, native selection geometry, snapshot lifecycle/expiry, and existing Backseat/LLM/voice tests.
-- Build passed.
+- Build passed. Actual built-app smoke confirmed a visible graphical window and registration of the region-freeze shortcut.
 - Real Electron interactive fixture passed correction entry/send, pointer-drag and keyboard region selection, JPEG decode at expected native dimensions (4K source -> selected 768x432 crop at x2688/y1512), profile invalidation and existing controls. Source is a synthetic canvas MediaStream; IPC is mocked, not a live provider.
 - Separate reviewer added snapshot lifecycle tests and checked source/privacy/async boundaries. Findings about stale correction targets, same-profile edits and truthful request outcomes were repaired.
 - Existing whole-repository failures documented in VERIFICATION.md remain; this pass does not claim the entire repository suite is green.

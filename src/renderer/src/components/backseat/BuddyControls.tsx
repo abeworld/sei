@@ -20,6 +20,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const [diag, setDiag] = useState<BuddyDiagnostics | null>(null), [notice, setNotice] = useState('');
     const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
     const [open, setOpen] = useState(initiallyOpen);
+    const [regionRequest,setRegionRequest]=useState(0);
     const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
     useEffect(() => { void sei.llmListModels?.('chatgpt').then(r => setModels(r.models.filter(m=>m.vision !== 'no'))).catch(()=>{}); }, []);
     const c = cfg ?? BUDDY_DEFAULTS;
@@ -38,6 +39,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
             focus();
         if (action === 'inspect')
             void inspect();
+        if (action === 'region') { setOpen(true); setRegionRequest(n=>n+1); }
         if (action === 'talk')
             useBuddyStore.setState(s => ({ pttHeld: !s.pttHeld }));
     }), [characterId, question]);
@@ -58,7 +60,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
  <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
  <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`Think it through: ${question}`)}>Think through this question</button>
- <InspectionRegion characterId={characterId} question={question}/>
+ <InspectionRegion characterId={characterId} question={question} request={regionRequest} onRequestConsumed={()=>setRegionRequest(0)}/>
  <label style={label}>Sociability<select style={control} value={c.sociability} onChange={e => save({ sociability: e.target.value as BuddyConfig['sociability'] })}><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="chatty">Chatty</option></select></label>
  <label style={label}>Unsolicited advice<select style={control} value={c.advice} onChange={e => save({ advice: e.target.value as BuddyConfig['advice'] })}><option value="on-request">On request</option><option value="occasional">Occasional</option><option value="proactive">Proactive suggestions</option></select></label>
  <label style={label}><span><input type="checkbox" checked={c.trivia} onChange={e => save({ trivia: e.target.checked })}/> Occasional checked trivia</span></label>

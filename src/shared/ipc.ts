@@ -1864,7 +1864,7 @@ export const ReportSubmitArgsSchema = z.object({
  */
 export interface RendererApi {
   onBuddyConfig(cb: (characterId: string, config: BuddyConfig) => void): Unsubscribe;
-  onBuddyShortcut(cb: (action: 'focus' | 'inspect' | 'talk') => void): Unsubscribe;
+  onBuddyShortcut(cb: (action: 'focus' | 'inspect' | 'talk' | 'region') => void): Unsubscribe;
   knowledgeRestoreCompaction(characterId: string): Promise<void>;
   buddyGet(characterId: string): Promise<BuddyConfig>;
   buddySet(characterId: string, config: BuddyConfig): Promise<BuddyConfig>;

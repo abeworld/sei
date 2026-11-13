@@ -201,7 +201,7 @@ const api: RendererApi = {
 
   // Backseat (260728) — see src/shared/backseatIpc.ts.
   onBuddyConfig: (cb) => { const listener = (_e: Electron.IpcRendererEvent, characterId: string, config: import('../shared/buddyPolicy').BuddyConfig) => cb(characterId, config); ipcRenderer.on(IpcChannel.buddy.config, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.config, listener); },
-  onBuddyShortcut: (cb) => { const listener = (_e: Electron.IpcRendererEvent, action: 'focus' | 'inspect' | 'talk') => cb(action); ipcRenderer.on(IpcChannel.buddy.shortcut, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.shortcut, listener); },
+  onBuddyShortcut: (cb) => { const listener = (_e: Electron.IpcRendererEvent, action: 'focus' | 'inspect' | 'talk' | 'region') => cb(action); ipcRenderer.on(IpcChannel.buddy.shortcut, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.shortcut, listener); },
   knowledgeRestoreCompaction: (characterId) => ipcRenderer.invoke(IpcChannel.knowledge.restoreCompaction, characterId),
   buddyGet: (characterId) => ipcRenderer.invoke(IpcChannel.buddy.get, characterId),
   buddySet: (characterId, config) => ipcRenderer.invoke(IpcChannel.buddy.set, { characterId, config }),

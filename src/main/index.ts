@@ -1582,7 +1582,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     if (!app.isPackaged && process.env.SEI_BUDDY_V1 === '1') {
-      for (const [key, action] of [['CommandOrControl+Alt+F', 'focus'], ['CommandOrControl+Alt+I', 'inspect'], ['CommandOrControl+Alt+Space', 'talk']] as const) {
+      for (const [key, action] of [['CommandOrControl+Alt+F', 'focus'], ['CommandOrControl+Alt+I', 'inspect'], ['CommandOrControl+Alt+Shift+I', 'region'], ['CommandOrControl+Alt+Space', 'talk']] as const) {
         if (!globalShortcut.register(key, () => {
           for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('buddy:shortcut', action);
         })) console.warn(`[buddy] shortcut unavailable: ${key}`);

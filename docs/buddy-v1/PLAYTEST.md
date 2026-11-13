@@ -56,6 +56,6 @@ Use the local Node 22 runtime from `C:/Temp/buddy-v1-runtime/node-v22.23.5-win-x
 
 The Buddy panel now shows Heard you say and Corrected question. Edit and press Send correction to submit an explicitly targeted correction; earlier history is retained.
 
-For tiny tooltips, Choose screen region opens a frozen local preview of your selected shared window. Drag a rectangle (or use percentage fields), then Send selected region. Opening/editing a preview makes no model request. Discard/Escape closes it, and it expires after one minute. Share, call or pinned-profile changes clear it. No screenshot is saved by this feature.
+For hover tooltips, keep the pointer over the game and press Ctrl+Alt+Shift+I to freeze the view. Alternatively, Choose screen region opens a frozen local preview of your selected shared window. Drag a rectangle (or use percentage fields), then Send selected region. Opening/editing a preview makes no model request. Discard/Escape closes it, and it expires after one minute. Share, call or pinned-profile changes clear it. No screenshot is saved by this feature.
 
 If local speech processing cannot keep up, it drops stale/queued work and displays a notice; pause between questions or try Balanced quality. See USABILITY-IMPROVEMENTS.md for offline test evidence and limits.
