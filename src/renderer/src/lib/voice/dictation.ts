@@ -24,6 +24,7 @@
  * ~8 messages/sec).
  */
 
+import type { LocalWhisperQuality } from './whisperModel';
 import { dbOf, pushEnv, type EnvSample, type MicEchoInfo } from './echoGate';
 import { createSttArbiter, type SttHint } from './sttArbiter';
 import { whisperMirrorFirst } from './mirrorPref';
@@ -32,7 +33,7 @@ import { isJunkTranscript } from './pfcSteer';
 
 export type DictationStatus = 'loading-model' | 'ready' | 'error';
 
-/** First-run model download is ~40MB; a stalled CDN must surface as an error
+/** Model weights download on first use (larger for higher quality); a stalled CDN must surface as an error
  * instead of an eternal "Connecting…" (260705 field report). */
 const MODEL_LOAD_TIMEOUT_MS = 180_000;
 
@@ -627,6 +628,8 @@ export async function createDictation(opts: {
    * keeps the English-only whisper-tiny.en; any other code loads the
    * multilingual model with that decode language pinned (whisperWorker.ts). */
   language?: string;
+  /** Microphone-only local model quality. Omitted retains stock fast; applies on next call. */
+  localWhisperQuality?: LocalWhisperQuality;
   /** 261101: the language a barge BURST word is expected in
    * (burstWordOffScript). Defaults to `language`. The voice store passes
    * burstLanguageFor(chat_language, UI language, OS locale), so a player with
@@ -766,7 +769,7 @@ export async function createDictation(opts: {
         }
       };
     });
-    w.postMessage({ type: 'init', language: opts.language ?? 'en', mirrorFirst: whisperMirrorFirst() });
+    w.postMessage({ type: 'init', language: opts.language ?? 'en', mirrorFirst: whisperMirrorFirst(), ...(opts.localWhisperQuality ? { quality: opts.localWhisperQuality } : {}) });
   }
 
   let stream: MediaStream;

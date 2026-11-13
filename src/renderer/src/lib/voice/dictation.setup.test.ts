@@ -18,10 +18,12 @@ class FakeWorker {
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onerror: ((e: { preventDefault: () => void }) => void) | null = null;
   terminated = false;
+  messages: unknown[] = [];
   constructor() {
     workers.push(this);
   }
   postMessage(msg: { type: string }): void {
+    this.messages.push(msg);
     if (msg.type !== 'init') return;
     queueMicrotask(() => {
       if (workerMode === 'ready') this.onmessage?.({ data: { type: 'ready' } });
@@ -102,6 +104,19 @@ async function failure(opts: Parameters<typeof createDictation>[0]): Promise<unk
   }
   throw new Error('expected createDictation to fail');
 }
+
+describe('createDictation local Whisper quality', () => {
+  it('passes selected microphone quality while preserving language', async () => {
+    const dictation = await createDictation({ ...baseOpts(), language: 'en', localWhisperQuality: 'balanced' });
+    expect(workers[0].messages[0]).toMatchObject({ type: 'init', language: 'en', quality: 'balanced' });
+    dictation.stop();
+  });
+  it('does not opt ordinary dictation into a larger model implicitly', async () => {
+    const dictation = await createDictation(baseOpts());
+    expect(workers[0].messages[0]).not.toHaveProperty('quality');
+    dictation.stop();
+  });
+});
 
 describe('createDictation setup failures', () => {
   it('a mic another app holds is mic_capture / NotReadableError, and the model worker is stopped', async () => {

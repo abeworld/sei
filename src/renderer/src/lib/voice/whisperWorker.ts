@@ -2,7 +2,7 @@
  * Whisper STT worker (260705) — dictation transcription off the UI thread.
  *
  * Loads a small open-source Whisper model (Apache-2.0) via transformers.js:
- * fully local inference (WebGPU when available, WASM otherwise), no audio
+ * fully local inference on CPU/WASM, no audio
  * ever leaves the machine. The model downloads from the Hugging Face hub on
  * first use and is cached by the browser Cache API, so later calls start
  * offline-fast.
@@ -12,10 +12,12 @@
  * conversation language loads the MULTILINGUAL whisper-base (~80MB q8)
  * instead — tiny's multilingual variant is too weak on zh/ja/ko to hold a
  * live call — and pins the decode language, since auto-detect on 1-3s VAD
- * utterances is unreliable.
+ * utterances is unreliable. Buddy microphone quality can explicitly select
+ * multilingual base (Balanced) or small (Accurate). Omitted quality keeps
+ * the stock path for screen audio and ordinary Sei calls.
  *
  * Protocol (postMessage):
- *   in:  { type: 'init', language? }               → { type: 'progress', pct }* then
+ *   in:  { type: 'init', language?, quality? }               → { type: 'progress', pct }* then
  *                                                    { type: 'ready' } | { type: 'init-error', message }
  *   in:  { type: 'transcribe', id, audio }         → { type: 'transcript', id, text }
  *        (audio: Float32Array, 16kHz mono)           errors → { type: 'transcript', id, text: '' }
@@ -23,13 +25,7 @@
 
 import { pipeline, env } from '@huggingface/transformers';
 
-const MODEL_EN = 'onnx-community/whisper-tiny.en';
-const MODEL_MULTILINGUAL = 'onnx-community/whisper-base';
-
-/** Whisper decode-language pin. Codes mirror src/shared/chatLanguage.ts (a
- * worker cannot import main/shared modules across the bundle boundary,
- * keep in sync). */
-const KNOWN_LANGUAGES = new Set(['en', 'zh', 'ja', 'ko', 'fr', 'es']);
+import { whisperModel } from './whisperModel';
 
 // Multi-threaded WASM when SharedArrayBuffer is available (main enables the
 // Chromium feature flag — see src/main/index.ts). Cuts utterance
@@ -68,10 +64,10 @@ let asrOptions: AsrOptions = {};
 const HOST_HF = 'https://huggingface.co';
 const HOST_MIRROR = 'https://dl.sei.gg/hf';
 
-async function init(language: string, mirrorFirst: boolean): Promise<void> {
-  const multilingual = language !== 'en';
-  const model = multilingual ? MODEL_MULTILINGUAL : MODEL_EN;
-  asrOptions = multilingual ? { language, task: 'transcribe' } : {};
+async function init(language: unknown, mirrorFirst: boolean, quality?: unknown): Promise<void> {
+  const choice = whisperModel(language, quality);
+  const { model, multilingual } = choice;
+  asrOptions = multilingual ? { language: choice.language, task: 'transcribe' } : {};
 
   // Aggregate download progress across the model's files so the UI can show a
   // real percentage during the first-run fetch (after that the browser
@@ -184,11 +180,10 @@ self.onmessage = (e: MessageEvent) => {
     audio?: Float32Array;
     language?: string;
     mirrorFirst?: boolean;
+    quality?: unknown;
   };
   if (msg.type === 'init') {
-    const language =
-      typeof msg.language === 'string' && KNOWN_LANGUAGES.has(msg.language) ? msg.language : 'en';
-    void init(language, msg.mirrorFirst === true)
+    void init(msg.language, msg.mirrorFirst === true, msg.quality)
       .then(() => self.postMessage({ type: 'ready' }))
       .catch((err: unknown) =>
         self.postMessage({ type: 'init-error', message: (err as Error)?.message ?? String(err) }),
