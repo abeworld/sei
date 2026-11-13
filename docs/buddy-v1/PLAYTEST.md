@@ -34,7 +34,7 @@ Use two contrasting games you already own. No new installation is needed.
 2. Tell him something unrelated to the screen. Change scenes; check the conversation is preserved.
 3. During demanding play, toggle Focus. Ask a direct question. Release focus when ready, without expecting a burst of queued remarks.
 4. Show a readable item, quest panel or settings page and use Inspect. Then show something ambiguous. Look for a useful supported answer and honest limits. Start referring to one view and switch before finishing to test the referent/current distinction.
-5. Pin a profile with title/version, hints-first preference and a small sourced note. Switch to another profile; identity and unrelated conversation should survive, while old game assumptions should not.
+5. Pin a profile with title/version, hints-first preference and a small sourced note. Optionally enter your character/build in **Player context** and what you want to do in **Current goal**. Check a hint, a full solution, and a text follow-up using the panel. Switch profiles; the manual context and reference matches should follow the selected profile.
 6. Request trivia, answer it, then ask something unrelated. It should use the checked answer key without forcing the topic back.
 7. Enable deliberate input while speaking to friends. Outside the input window, no new Buddy microphone turn should be created.
 8. Mark one interaction useful, annoying or wrong. Refresh diagnostics and export feedback from the panel. Export contains metadata, no screenshots, transcripts, reference text or credentials. Clear diagnostics when finished.
@@ -59,3 +59,13 @@ The Buddy panel now shows Heard you say and Corrected question. Edit and press S
 For hover tooltips, keep the pointer over the game and press Ctrl+Alt+Shift+I to freeze the view. Alternatively, Choose screen region opens a frozen local preview of your selected shared window. Drag a rectangle (or use percentage fields), then Send selected region. Opening/editing a preview makes no model request. Discard/Escape closes it, and it expires after one minute. Share, call or pinned-profile changes clear it. No screenshot is saved by this feature.
 
 If local speech processing cannot keep up, it drops stale/queued work and displays a notice; pause between questions or try Balanced quality. See USABILITY-IMPROVEMENTS.md for offline test evidence and limits.
+
+## Optional game context and follow-up help
+
+Player context and Current goal start empty. They contain only what you type into that game profile; no other apps are scanned and screenshots do not automatically populate them. For example, you could enter “level 22 mage, mostly solo” and “finish quests in this zone.” These are examples, not preloaded facts about your character. Fields save locally with the profile and are sent as quoted, potentially outdated context to your configured model when Buddy responds. Update them as you progress, or use Clear player context and goal. Clearing fields does not erase earlier conversation history.
+
+Help for this question lets you choose the saved spoiler preference, one hint, or a full solution. This control applies to questions submitted from the panel; it does not change the saved profile or spoken questions' default preference. Inspect and selected-region requests can use that choice too.
+
+Ask follow-up without screenshot submits the panel question using existing conversation and local references. It attaches no new image or shared-game audio and makes one ordinary user request. The selected-window capture loop continues under your existing sharing settings. This is useful for “why?” or “explain that recommendation”; use an inspection again if Buddy needs exact screen details. Earlier images are not retained as searchable visual memory. A live call and share are required for this panel route. There is no automatic retry if a request fails or is dropped.
+
+Preview matching local references shows the same bounded lexical matches used for the panel question, with profile/version, note line and any supplied source. It makes no web or model request. In notes, use Markdown headings for separate topics and a `Source: https://…` line within each section. URLs are labels supplied by you, not proof that the content was fetched or checked. The feature is a small local reference lookup, not a universal game guide database.

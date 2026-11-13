@@ -8,7 +8,7 @@ const root = process.cwd();
 const mockIpc = `const config={enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={llmListModels:async()=>({models:[{id:'deliberate',label:'Deliberate model',vision:'yes'}]}),buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:cb=>{window.testShortcut=cb;return()=>{};},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[]}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{}};`;
 const mocks = {
     '/lib/ipcClient.ts': mockIpc,
-    '/lib/stores/useBackseatStore.ts': `const canvas=document.createElement('canvas');canvas.width=3840;canvas.height=2160;const ctx=canvas.getContext('2d');ctx.fillStyle='#17283e';ctx.fillRect(0,0,3840,2160);ctx.fillStyle='#fff';ctx.font='28px sans-serif';ctx.fillText('Synthetic tooltip: Copper Sword',2800,1700);const stream=canvas.captureStream(10);setInterval(()=>{ctx.fillRect(0,0,1,1);},100);const capture={stream,sendUserTick:async(text,mic,options)=>{window.testInspect=text;window.testDetail=options?.detail;}};export const useBackseatStore=fn=>fn({sourceName:'Offline test window',sharingFor:'buddy',stream});export const backseatCapture=()=>capture;`,
+    '/lib/stores/useBackseatStore.ts': `const canvas=document.createElement('canvas');canvas.width=3840;canvas.height=2160;const ctx=canvas.getContext('2d');ctx.fillStyle='#17283e';ctx.fillRect(0,0,3840,2160);ctx.fillStyle='#fff';ctx.font='28px sans-serif';ctx.fillText('Synthetic tooltip: Copper Sword',2800,1700);const stream=canvas.captureStream(10);setInterval(()=>{ctx.fillRect(0,0,1,1);},100);const capture={stream,sendUserTick:async(text,mic,options)=>{window.testInspect=text;window.testDetail=options?.detail;window.testOptions=options;}};export const useBackseatStore=fn=>fn({sourceName:'Offline test window',sharingFor:'buddy',stream});export const backseatCapture=()=>capture;`,
     '/lib/stores/useVoiceStore.ts': `import {create} from 'zustand';export const useVoiceStore=create(()=>({status:'live',callCharacterId:'buddy',lastHeard:'Which axe am I using?',transcriptionNotice:'',interrupt:()=>{},sendCorrectedTranscript:(text,original)=>{window.testCorrection={text,original};}}));`,
     '/lib/stores/useUiStore.ts': `export const useUiStore=fn=>fn({callMuted:false,callDeafened:false});`,
 };
@@ -63,6 +63,22 @@ try {
     await page.getByRole('button', { name: 'Create profile', exact: true }).click();
     await page.getByRole('textbox', { name: 'Exact title', exact: true }).fill('Offline game');
     await page.waitForFunction(() => window.testConfig?.profiles.some(p => p.title === 'Offline game'));
+    await page.getByRole('textbox',{name:'Player context (optional)',exact:true}).fill('Level 22 mage, solo');
+    await page.getByRole('textbox',{name:'Current goal (optional)',exact:true}).fill('Find copper ore');
+    await page.waitForFunction(()=>window.testConfig.profiles.some(p=>p.playerContext==='Level 22 mage, solo'&&p.currentGoal==='Find copper ore'));
+    await page.getByRole('textbox',{name:'Scoped references / notes (include sources)',exact:true}).fill('# Mining\nCopper ore is in this zone.\nSource: https://example.com/copper');
+    await page.getByRole('textbox',{name:'Inspection question',exact:true}).fill('Where is copper ore?');
+    await page.getByText('Preview matching local references (1)',{exact:true}).click();
+    await page.locator('blockquote').filter({hasText:'note line 2'}).waitFor();
+    await page.locator('blockquote').filter({hasText:'https://example.com/copper'}).waitFor();
+    await page.getByRole('combobox',{name:'Help for this question',exact:true}).selectOption('hint');
+    await page.getByRole('button',{name:'Ask follow-up without screenshot',exact:true}).click();
+    await page.waitForFunction(()=>window.testInspect==='Hint only: Where is copper ore?'&&window.testOptions?.conversationOnly===true&&!window.testOptions?.detail);
+    await page.getByRole('combobox',{name:'Help for this question',exact:true}).selectOption('solution');
+    await page.getByRole('button',{name:'Inspect view (Ctrl+Alt+I)',exact:true}).click();
+    await page.waitForFunction(()=>window.testInspect==='Full solution: Where is copper ore?');
+    await page.getByRole('button',{name:'Clear player context and goal',exact:true}).click();
+    await page.waitForFunction(()=>window.testConfig.profiles.some(p=>p.title==='Offline game'&&p.playerContext===''&&p.currentGoal===''));
     await page.getByRole('button', { name: 'useful', exact: true }).click();
     await page.waitForFunction(() => window.testFeedback === 'useful');
     await page.getByRole('button', { name: 'Refresh diagnostics', exact: true }).click();
@@ -71,7 +87,7 @@ try {
     await page.getByText('Diagnostic metadata deleted.', { exact: true }).waitFor();
     await page.locator('aside > div').evaluate(el => {el.scrollTop = 0;});
     await page.screenshot({ path: path.join(root, 'docs/buddy-v1-controls-smoke.png') });
-    console.log('PASS: real Electron rendered controls: focus, speech correction, native selected-area pixels, profile invalidation, sociability, PTT, inspect, profile edit, feedback and diagnostics. Synthetic stream/mocked IPC only.');
+    console.log('PASS: real Electron controls: focus, correction, native region pixels, profile invalidation, PTT, manual context/goal edit and clear, scoped source preview, hint/solution selection, screenshot-free follow-up, feedback and diagnostics. Synthetic stream/mocked IPC only.');
 }
 finally {
     await app?.close();

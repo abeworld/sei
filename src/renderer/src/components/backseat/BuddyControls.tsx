@@ -1,5 +1,6 @@
 import {TranscriptCorrection} from './TranscriptCorrection';
 import {InspectionRegion} from './InspectionRegion';
+import {ReferencePreview} from './ReferencePreview';
 import React, { useEffect, useState } from 'react';
 import { sei } from '../../lib/ipcClient';
 import { useBuddyStore } from '../../lib/stores/useBuddyStore';
@@ -19,6 +20,9 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const outputMuted = useUiStore(s => s.callDeafened);
     const [diag, setDiag] = useState<BuddyDiagnostics | null>(null), [notice, setNotice] = useState('');
     const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
+    const [helpStyle,setHelpStyle]=useState('profile');
+    const [sendingFollowup,setSendingFollowup]=useState(false);
+    const requestedQuestion=helpStyle==='hint'?`Hint only: ${question}`:helpStyle==='solution'?`Full solution: ${question}`:question;
     const [open, setOpen] = useState(initiallyOpen);
     const [regionRequest,setRegionRequest]=useState(0);
     const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
@@ -29,7 +33,16 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const inspect = async () => { const capture = backseatCapture(); if (!capture) {
         setNotice('Share a game window to inspect it. Ordinary voice conversation is still available.');
         return;
-    } await capture.sendUserTick(question); setNotice('Inspection sent with bounded detailed evidence.'); };
+    } try { await capture.sendUserTick(requestedQuestion); setNotice('Inspection submitted.'); } catch(e) { setNotice(String(e)); } };
+    const followup = async () => {
+        const capture=backseatCapture(), voice=useVoiceStore.getState();
+        if(!capture || voice.status!=='live' || voice.callCharacterId!==characterId) {setNotice('Start a live call and share before asking a text follow-up.');return;}
+        if(!question.trim() || sendingFollowup)return;
+        setSendingFollowup(true);
+        try {await capture.sendUserTick(requestedQuestion,undefined,{conversationOnly:true});setNotice('Text follow-up answered without a new screenshot or game audio.');}
+        catch(e){setNotice(String(e));}
+        finally{setSendingFollowup(false);}
+    };
     useEffect(() => { void useBuddyStore.getState().load(characterId); }, [characterId]);
     useEffect(() => sei.onBuddyShortcut?.(action => {
         const s = useVoiceStore.getState();
@@ -42,7 +55,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
         if (action === 'region') { setOpen(true); setRegionRequest(n=>n+1); }
         if (action === 'talk')
             useBuddyStore.setState(s => ({ pttHeld: !s.pttHeld }));
-    }), [characterId, question]);
+    }), [characterId, requestedQuestion]);
     const profile = c.profiles.find(p => p.id === c.selectedProfileId) ?? c.profiles[0];
     const updateProfile = (patch: Partial<NonNullable<typeof profile>>) => { if (profile)
         save({ profiles: c.profiles.map(p => p.id === profile.id ? { ...p, ...patch } : p) }); };
@@ -58,9 +71,12 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <button style={control} onClick={() => useVoiceStore.getState().interrupt()}>Stop speaking</button>
  <TranscriptCorrection characterId={characterId}/>
  <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
+ <label style={label}>Help for this question<select style={control} value={helpStyle} onChange={e=>setHelpStyle(e.target.value)}><option value="profile">Use profile spoiler preference</option><option value="hint">One hint only</option><option value="solution">Full solution for this question</option></select></label>
  <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
- <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`Think it through: ${question}`)}>Think through this question</button>
- <InspectionRegion characterId={characterId} question={question} request={regionRequest} onRequestConsumed={()=>setRegionRequest(0)}/>
+ <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`${helpStyle==='hint'?'Hint only: ':helpStyle==='solution'?'Full solution: ':''}Think it through: ${question}`).catch(e=>setNotice(String(e)))}>Think through this question</button>
+ <button style={control} disabled={!c.enabled || !question.trim() || sendingFollowup} onClick={()=>void followup()}>{sendingFollowup?'Answering follow-up…':'Ask follow-up without screenshot'}</button>
+ <p>Text follow-ups use the conversation, not a fresh view. Inspect again when visible details matter.</p>
+ <InspectionRegion characterId={characterId} question={requestedQuestion} request={regionRequest} onRequestConsumed={()=>setRegionRequest(0)}/>
  <label style={label}>Sociability<select style={control} value={c.sociability} onChange={e => save({ sociability: e.target.value as BuddyConfig['sociability'] })}><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="chatty">Chatty</option></select></label>
  <label style={label}>Unsolicited advice<select style={control} value={c.advice} onChange={e => save({ advice: e.target.value as BuddyConfig['advice'] })}><option value="on-request">On request</option><option value="occasional">Occasional</option><option value="proactive">Proactive suggestions</option></select></label>
  <label style={label}><span><input type="checkbox" checked={c.trivia} onChange={e => save({ trivia: e.target.checked })}/> Occasional checked trivia</span></label>
@@ -76,7 +92,15 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <label style={label}><span><input type="checkbox" checked={c.clips} onChange={e => save({ clips: e.target.checked })}/> Record rolling clips (applies on next share)</span></label>
  <label style={label}>Pinned game profile<select style={control} value={c.selectedProfileId} onChange={e => save({ selectedProfileId: e.target.value })}>{c.profiles.map(p => <option key={p.id} value={p.id}>{p.title || 'Untitled game'}</option>)}</select></label>
  <button style={control} disabled={c.profiles.length >= 20} onClick={() => { const id = crypto.randomUUID(); save({ selectedProfileId: id, profiles: [...c.profiles, { id, title: 'New game', version: '', spoilers: 'hints-first', notes: '' }] }); }}>Create profile</button>
- {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Version / mode<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label><label style={label}>Spoilers<select style={control} value={profile.spoilers} onChange={e => updateProfile({ spoilers: e.target.value as 'hints-first' | 'allowed' })}><option value="hints-first">Hints first</option><option value="allowed">Full solutions allowed</option></select></label><label style={label}>Scoped references / notes (include sources)<textarea style={control} rows={4} maxLength={16000} value={profile.notes} onChange={e => updateProfile({ notes: e.target.value })}/></label><label style={label}>Attach small text reference<input type="file" accept=".txt,.md" onChange={e => { const file = e.target.files?.[0]; if (!file)
+ {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Version / mode<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label>
+ <label style={label}>Player context (optional)<textarea style={control} rows={2} maxLength={1500} placeholder="For example: level 22 mage, mostly solo" value={profile.playerContext??''} onChange={e=>updateProfile({playerContext:e.target.value})}/></label>
+ <label style={label}>Current goal (optional)<textarea style={control} rows={2} maxLength={1000} placeholder="For example: finish quests in this zone" value={profile.currentGoal??''} onChange={e=>updateProfile({currentGoal:e.target.value})}/></label>
+ <p>Only what you enter here is saved as profile context. These fields start empty and are not automatically filled from screenshots or other apps. Update or clear them as you progress.</p>
+ <button style={control} onClick={()=>updateProfile({playerContext:'',currentGoal:''})}>Clear player context and goal</button>
+ <label style={label}>Spoilers<select style={control} value={profile.spoilers} onChange={e => updateProfile({ spoilers: e.target.value as 'hints-first' | 'allowed' })}><option value="hints-first">Hints first</option><option value="allowed">Full solutions allowed</option></select></label><label style={label}>Scoped references / notes (include sources)<textarea style={control} rows={4} maxLength={16000} value={profile.notes} onChange={e => updateProfile({ notes: e.target.value })}/></label>
+ <p>Use Markdown headings to separate topics, and a “Source: https://…” line in each section to label its source.</p>
+ <ReferencePreview config={c} query={question}/>
+ <label style={label}>Attach small text reference<input type="file" accept=".txt,.md" onChange={e => { const file = e.target.files?.[0]; if (!file)
             return; if (file.size > 16000) {
             setNotice('Reference must be 16 KB or smaller.');
             return;

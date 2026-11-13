@@ -1691,6 +1691,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         gridSmall: z.string().max(4_000_000).optional(),
         captureUnavailable: z.boolean().optional(),
         awaitOutcome: z.boolean().optional(),
+        conversationOnly: z.boolean().optional(),
         detail: z.object({
           referent: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560),
             frozen: z.boolean().optional(),

@@ -76,7 +76,7 @@ vi.mock('./backseatLog', () => ({
   NULL_BACKSEAT_LOG: { line: () => {}, close: async () => {} },
 }));
 
-import { buddyDelivery, buddyFocus } from './buddyService';
+import { buddyDelivery, buddyFocus, buddyGet, buddySet } from './buddyService';
 import { endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
 
 const CH = 'sui';
@@ -121,6 +121,22 @@ describe('integrated Buddy persistence and cancellation', () => {
   await startBackseat(CH,'window:1:0','Game','voice');
   await handleTick({characterId:CH,kind:'user',text:'What weapon am I having?',grid:'data:image/jpeg;base64,MONTAGE',capturedAt:now,frameAges:[],detail:{current:{dataUrl:'data:image/jpeg;base64,OVERVIEW',capturedAt:now,width:2560,height:1440,sourceWidth:3840,sourceHeight:2160,tiles:[{dataUrl:'data:image/jpeg;base64,NATIVE',capturedAt:now,width:2048,height:1152,x:0,y:0}]}}});
   const serialized=JSON.stringify(h.contents[0]);expect(serialized).toContain('NATIVE');expect(serialized).toContain('CURRENT native text crop');expect(serialized).not.toContain('MONTAGE');
+ });
+ it('text follow-ups omit current, previous and detailed images and game audio',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await handleTick({characterId:CH,kind:'user',text:'Inspect this item',grid:'data:image/jpeg;base64,OLD',gridSmall:'data:image/jpeg;base64,PREVIOUS',capturedAt:now,frameAges:[0]});
+  await handleTick({characterId:CH,kind:'user',text:'Why is that weapon better?',conversationOnly:true,grid:'data:image/jpeg;base64,NEW',capturedAt:now,frameAges:[0],transcript:'GAME AUDIO',detail:{current:{dataUrl:'data:image/jpeg;base64,DETAIL',capturedAt:now,width:100,height:100}}});
+  expect(h.contents[1].some(b=>b.type==='image')).toBe(false);
+  const text=JSON.stringify(h.contents[1]);expect(text).toContain('TEXT FOLLOW-UP');expect(text).toContain('cannot re-read earlier images');expect(text).not.toContain('GAME AUDIO');expect(text).not.toContain('DETAIL');
+ });
+ it('uses only selected manual context and scoped references, with per-question spoiler depth',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  const cfg=await buddyGet(CH);
+  await buddySet(CH,{...cfg,selectedProfileId:'wow',profiles:[...cfg.profiles,{id:'wow',title:'WoW',version:'3.3.5',playerContext:'Level 22 mage',currentGoal:'Copper mining',notes:'# Mining\nCopper is in the starting zone.\nSource: https://example.com/copper',spoilers:'hints-first'}]});
+  await tick('user','Full solution: where can I mine copper?');
+  expect(h.requests[0]).toContain('Level 22 mage');expect(h.requests[0]).toContain('USER-ENTERED');expect(h.requests[0]).toContain('this question only');expect(h.requests[0]).toContain('note line 2');expect(h.requests[0]).toContain('not web research');
+  await buddySet(CH,{...cfg,profiles:cfg.profiles});
+  await tick('user','Where is copper?');expect(h.requests[1]).not.toContain('Level 22 mage');expect(h.requests[1]).not.toContain('https://example.com/copper');
  });
  it('manual interruption while a user history write is held prevents any late generated answer',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');hold();

@@ -586,6 +586,8 @@ export interface BackseatDetail {
 }
 
 export interface BackseatTick {
+  /** Explicit text follow-up: do not attach images or shared game audio. */
+  conversationOnly?: boolean;
   /** Explicit region inspection waits for the result; normal capture ticks stay nonblocking. */
   awaitOutcome?: boolean;
   captureUnavailable?: boolean;

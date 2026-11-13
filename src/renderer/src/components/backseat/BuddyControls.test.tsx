@@ -14,9 +14,15 @@ describe('Buddy controls rendered content', () => {
     it('renders independent controls, inspection, profiles, references and feedback', () => {
         useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true } } });
         const html = renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
-        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question', 'Corrected question', 'Send correction', 'Choose screen region'])
+        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question', 'Corrected question', 'Send correction', 'Choose screen region', 'Player context (optional)', 'Current goal (optional)', 'Help for this question', 'Ask follow-up without screenshot', 'Preview matching local references'])
             expect(html).toContain(label);
         expect(html).toContain('Pinned game window');
+    });
+    it('renders reference text as data without executing markup',()=>{
+        const p={...BUDDY_DEFAULTS.profiles[0],notes:'Inspect <script>alert(1)</script>'};
+        useBuddyStore.setState({configs:{buddy:{...BUDDY_DEFAULTS,profiles:[p]}}});
+        const html=renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
+        expect(html).not.toContain('<script>');expect(html).toContain('&lt;script&gt;');
     });
     it('renders focus and deliberate-input status without hiding direct inspection', () => {
         useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true, focus: true, pushToTalk: true } } });

@@ -108,7 +108,7 @@ export interface CaptureHandle {
    * BackseatTick.mic); `t0`/`t1` are the utterance's span, used to judge
    * whether the shared window was playing speech under it.
    */
-  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail: BackseatDetail; valid?: () => boolean}) => Promise<void>;
+  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; valid?: () => boolean}) => Promise<void>;
   /**
    * The companion just said something. Push the scheduled look back a full
    * fresh interval: main already spoke about these seconds, and an idle tick
@@ -1007,18 +1007,28 @@ export async function startCapture(
         }
       })();
     },
-    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail: BackseatDetail; valid?: () => boolean}) => {
-      if (stopped) {if(options?.detail)throw new Error('Share ended. Capture a fresh preview.');return;}
+    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; valid?: () => boolean}) => {
+      if (stopped) {if(options?.detail || options?.conversationOnly)throw new Error('Share ended. Start a new share before asking.');return;}
       const profileKey=()=>{const c=useBuddyStore.getState().configs[characterId];return JSON.stringify(c?.profiles.find(p=>p.id===c.selectedProfileId));};
       const sendProfile=profileKey();
       const sendValid=()=>{
         const valid=!stopped && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
-        if(!valid&&options?.detail)throw new Error('Inspection expired or the share/profile changed. Capture a fresh preview.');
+        if(!valid&&(options?.detail || options?.conversationOnly))throw new Error('Request expired or the share/profile changed. Please ask again.');
         return valid;
       };
       const buddyCfg=useBuddyStore.getState().configs[characterId];
       const command=buddyCfg?.enabled?buddyCommand(text):null;
       if(command==='focus'||command==='chat') await useBuddyStore.getState().focus(characterId,command==='focus');
+      if (options?.conversationOnly) {
+        if (!buddyCfg?.enabled) throw new Error('Enable Buddy for text follow-ups.');
+        if (options.detail) throw new Error('Choose text follow-up or an inspection, not both.');
+        held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;
+        if (!sendValid()) return;
+        // No compositor, detail capture or game-audio transcription flush.
+        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],conversationOnly:true,awaitOutcome:true});
+        if (outcome!=='spoke' && !(outcome==='silent' && command)) throw new Error(`Follow-up did not produce an answer (${outcome??'not acknowledged'}). Wait or stop the current answer before retrying.`);
+        return;
+      }
       // The latch is best-effort. If it never armed (the player pasted a whole
       // message, or typed faster than one composite), or it armed so long ago
       // that it no longer shows what they mean, compose one now.
