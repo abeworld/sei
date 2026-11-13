@@ -571,8 +571,16 @@ export function staleLineVerdict(ageMs: number, sceneDelta: number | null): bool
  * and the companion needs to know it is looking at the moment they reacted to
  * rather than the moment they stopped speaking.
  */
+export interface BackseatDetailTile {
+  dataUrl: string; capturedAt: number; width: number; height: number;
+  /** Crop origin in the source frame, not in the resized overview. */
+  x: number; y: number;
+}
 export interface BackseatDetail {
   dataUrl: string; capturedAt: number; width: number; height: number;
+  sourceWidth?: number; sourceHeight?: number;
+  /** At most four native-resolution crops; current direct visual questions only. */
+  tiles?: BackseatDetailTile[];
 }
 
 export interface BackseatTick {

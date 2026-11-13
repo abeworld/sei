@@ -21,6 +21,7 @@
 
 import { sei } from '../ipcClient';
 import { buddyCommand } from '@shared/buddyPolicy';
+import { buddyNeedsVisualDetail, BUDDY_CAPTURE_WIDTH, BUDDY_CAPTURE_HEIGHT } from '@shared/buddyVisual';
 import { useBuddyStore } from '../stores/useBuddyStore';
 import {
   BUFFER_MS,
@@ -222,8 +223,8 @@ async function openStream(
     mandatory: {
       chromeMediaSource: 'desktop',
       chromeMediaSourceId: sourceId,
-      maxWidth: detailed ? 2560 : CAPTURE_W,
-      maxHeight: detailed ? 1440 : CAPTURE_H,
+      maxWidth: detailed ? BUDDY_CAPTURE_WIDTH : CAPTURE_W,
+      maxHeight: detailed ? BUDDY_CAPTURE_HEIGHT : CAPTURE_H,
       maxFrameRate: CAPTURE_FPS,
     },
   } as unknown as MediaTrackConstraints;
@@ -643,10 +644,10 @@ export async function startCapture(
   // downstream reads it.
   let seq = 0;
   const pendingDetails = new Map<string, (d: BackseatDetail | null) => void>();
-  const detail = (): Promise<BackseatDetail | null> => new Promise(resolve => {
+  const detail = (includeTiles = false): Promise<BackseatDetail | null> => new Promise(resolve => {
     const requestId = `d${++seq}`;
     pendingDetails.set(requestId, resolve);
-    worker.postMessage({ type: 'detail', requestId });
+    worker.postMessage({ type: 'detail', requestId, includeTiles });
     window.setTimeout(() => { if (pendingDetails.delete(requestId)) resolve(null); }, 1800);
   });
   let heldDetail: BackseatDetail | null = null;
@@ -1031,11 +1032,12 @@ export async function startCapture(
       }
       // What the game said around the moment they reacted to — the flush
       // window reaches back far enough to cover a held grid's span.
-      const visual = useBuddyStore.getState().configs[characterId]?.enabled && /\b(inspect|look at|show|screen|this item|this one|what is this|what's this|read|label|tooltip|quest|inventory|map)\b/i.test(text);
+      const visual = useBuddyStore.getState().configs[characterId]?.enabled && buddyNeedsVisualDetail(text);
       const referent = heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
       heldDetail = null;
-      const current = visual ? await detail() : null;
-      if (stopped) return;
+      const current = visual ? await detail(true) : null;
+      if (!sendValid()) return;
+      if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
       const detailViews = visual ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       const transcript = await tickTranscript();
       // 260925 act: after the flush above, the screen transcript covers the

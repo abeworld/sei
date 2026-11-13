@@ -1,0 +1,51 @@
+/** Bounded source-detail policy shared by capture, prompting and tests. */
+export const BUDDY_CAPTURE_WIDTH = 3840;
+export const BUDDY_CAPTURE_HEIGHT = 2160;
+export const BUDDY_DETAIL_EDGE = 2560;
+export const BUDDY_TILE_EDGE = 2048;
+export const BUDDY_DETAIL_MAX_TILES = 4;
+export const BUDDY_DETAIL_MAX_DATA_URL = 8_000_000;
+
+/** Cheap routing only: ordinary conversation/trivia does not need detailed pixels. */
+export function buddyNeedsVisualDetail(text: string): boolean {
+  const question = text.trim().toLowerCase();
+  if (/\b(?:trivia|historically|history of|who invented)\b/.test(question)) return false;
+  if (/\b(?:what am i (?:holding|wearing|using)|which (?:of )?(?:these|those|one).*(?:equip|wear|use)|what should i do next)\b/.test(question)) return true;
+  if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the)|what(?:'s| is) this|what(?:'s| is) that|this item|this one)\b/.test(question)) return true;
+  // Include natural/non-native phrasings such as "what weapon am I having?".
+  const gameObject = /\b(?:weapon|weapons|gear|equipment|item|items|armor|armour|sword|staff|wand|bow|gun|quest|quests|objective|objectives|map|menu|label|labels|talent|talents|spell|spells|ability|abilities|buff|debuff|inventory)\b/;
+  const asksAboutObject = /\b(?:what|which|where|how|should|can you|could you|tell me|help|identify|read|equip|equipped|wearing|holding|having|do next)\b/;
+  return gameObject.test(question) && asksAboutObject.test(question);
+}
+
+export interface DetailRect { x: number; y: number; width: number; height: number; }
+export interface BuddyDetailPlan {
+  width: number;
+  height: number;
+  tiles: DetailRect[];
+}
+
+/** Overview preserves context. Native crops preserve text on 4K sources. */
+export function buddyDetailPlan(sourceWidth: number, sourceHeight: number, includeTiles: boolean): BuddyDetailPlan {
+  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth < 1 || sourceHeight < 1) {
+    throw new Error('Invalid detail source dimensions');
+  }
+  const sw = Math.round(sourceWidth), sh = Math.round(sourceHeight);
+  const scale = Math.min(1, BUDDY_DETAIL_EDGE / Math.max(sw, sh));
+  const plan: BuddyDetailPlan = { width: Math.max(1, Math.round(sw * scale)), height: Math.max(1, Math.round(sh * scale)), tiles: [] };
+  if (!includeTiles || scale === 1) return plan;
+  const cols = Math.ceil(sw / BUDDY_TILE_EDGE), rows = Math.ceil(sh / BUDDY_TILE_EDGE);
+  // Unsupported oversized sources keep the overview rather than silently claiming full native coverage.
+  if (cols * rows > BUDDY_DETAIL_MAX_TILES) return plan;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      // A small overlap makes text crossing a tile boundary readable in one crop.
+      const x = Math.max(0, Math.floor(col * sw / cols) - 16);
+      const y = Math.max(0, Math.floor(row * sh / rows) - 16);
+      const right = Math.min(sw, Math.ceil((col + 1) * sw / cols) + 16);
+      const bottom = Math.min(sh, Math.ceil((row + 1) * sh / rows) + 16);
+      plan.tiles.push({ x, y, width: right - x, height: bottom - y });
+    }
+  }
+  return plan;
+}
