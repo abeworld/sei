@@ -25,7 +25,7 @@ import './velopackBoot';
 // Windows NSIS -> Velopack migration: its early boot must run before the
 // single-instance lock below; see velopackMigration.ts.
 import { scheduleVelopackMigration } from './velopackMigration';
-import { app, BrowserWindow, net, session, systemPreferences } from 'electron';
+import { app, BrowserWindow, globalShortcut, net, session, systemPreferences } from 'electron';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeSplashWindow, createMainWindow, createSplashWindow } from './windowChrome';
@@ -1580,6 +1580,14 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    if (!app.isPackaged && process.env.SEI_BUDDY_V1 === '1') {
+      for (const [key, action] of [['CommandOrControl+Alt+F', 'focus'], ['CommandOrControl+Alt+I', 'inspect'], ['CommandOrControl+Alt+Space', 'talk']] as const) {
+        if (!globalShortcut.register(key, () => {
+          for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('buddy:shortcut', action);
+        })) console.warn(`[buddy] shortcut unavailable: ${key}`);
+      }
+      app.once('will-quit', () => globalShortcut.unregisterAll());
+    }
     // If a prior version's "Move to Applications" prompt moved us here from
     // ~/Downloads, trash the leftover copy now that we're running from
     // /Applications. The prompt itself was retired when the macOS download

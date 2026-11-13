@@ -1,3 +1,5 @@
+import { setBuddyConfigSink } from './backseat/buddyService';
+import { BuddyConfigSchema } from '../shared/buddyPolicy';
 /**
  * IPC handler registrations. Wires every IpcChannel.<request-response> to
  * its main-process module. Push channels (status / log / lan) are emitted
@@ -1187,6 +1189,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   ipcMain.handle(IpcChannel.knowledge.delete, async (_event, idArg: unknown, entryArg: unknown) => {
     await deleteKnowledgeEntry(KnowledgeCharId.parse(idArg), KnowledgeEntryId.parse(entryArg));
   });
+  ipcMain.handle(IpcChannel.knowledge.restoreCompaction, async (_e, raw: unknown) => (await import('./knowledge/knowledgeStore')).restoreKnowledgeCompaction(IdSchema.parse(raw)));
   ipcMain.handle(IpcChannel.knowledge.compact, async (_event, idArg: unknown) => {
     return compactKnowledge(KnowledgeCharId.parse(idArg));
   });
@@ -1654,6 +1657,26 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const backseat = await import('./backseat/backseatService');
     return backseat.getBackseatState(id);
   });
+  setBuddyConfigSink((id, config) => { for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IpcChannel.buddy.config, id, config); });
+  ipcMain.handle(IpcChannel.buddy.get, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyGet(IdSchema.parse(raw)));
+  ipcMain.handle(IpcChannel.buddy.set, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, config: BuddyConfigSchema }).parse(raw);
+    return (await import('./backseat/buddyService')).buddySet(a.characterId, a.config);
+  });
+  ipcMain.handle(IpcChannel.buddy.focus, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, focus: z.boolean() }).parse(raw);
+    return (await import('./backseat/buddyService')).buddyFocus(a.characterId, a.focus);
+  });
+  ipcMain.handle(IpcChannel.buddy.clear, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyClearDiagnostics(IdSchema.parse(raw)));
+  ipcMain.handle(IpcChannel.buddy.diagnostics, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyDiagnostics(IdSchema.parse(raw)));
+  ipcMain.handle(IpcChannel.buddy.feedback, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, verdict: z.enum(['useful', 'annoying', 'wrong']) }).parse(raw);
+    return (await import('./backseat/buddyService')).buddyFeedback(a.characterId, a.verdict);
+  });
+  ipcMain.handle(IpcChannel.buddy.delivery, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, turnId: z.string().max(100), state: z.enum(['started', 'completed', 'interrupted', 'discarded']) }).parse(raw);
+    return (await import('./backseat/buddyService')).buddyDelivery(a.characterId, a.turnId, a.state);
+  });
   ipcMain.handle(IpcChannel.backseat.tick, async (_event, tickRaw: unknown) => {
     const tick = z
       .object({
@@ -1666,6 +1689,11 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         // because a null prevGrid is a legal state (the first tick of every
         // session). Anything the service reads off a tick must be declared here.
         gridSmall: z.string().max(4_000_000).optional(),
+        captureUnavailable: z.boolean().optional(),
+        detail: z.object({
+          referent: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560) }).optional(),
+          current: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560) }).optional(),
+        }).optional(),
         capturedAt: z.number(),
         frameAges: z.array(z.number()).max(16).default([]),
         text: z.string().max(4000).optional(),

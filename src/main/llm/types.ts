@@ -65,7 +65,7 @@ export interface LlmCallParams {
   /**
    * 261023: SDK retries for this call (the Anthropic client defaults to 1,
    * and a timed-out request is retried, so a 30 s budget can stall for 60 s).
-   * Honored ONLY by the Anthropic adapter; the others have no retry of their
+   * Honored by Anthropic and by the ChatGPT authentication retry; other adapters have no retry of their
    * own to turn off.
    */
   maxRetries?: number;
@@ -107,6 +107,8 @@ export interface LlmResult {
 }
 
 export interface LlmProvider {
+  reasoningEffort?: string | null;
+  requestedModel?: string;
   call(params: LlmCallParams): Promise<LlmResult>;
   backend: LlmBackend;
   /** Provider kind ('anthropic' covers both cloud-proxy and local BYOK). */

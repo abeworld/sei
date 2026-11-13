@@ -1,0 +1,52 @@
+# Buddy V1 — one consolidated playtest
+
+## Launch and one-time setup
+
+Double-click `Launch Buddy V1.cmd` in the repository root. This opens the built app with the dedicated **Buddy V1** development profile. It uses `%APPDATA%/Buddy V1`, not `%APPDATA%/Sei`. The installed Sei app and Hermes are untouched. Close the experiment before launching another copy of it.
+
+On the first launch, complete the ordinary onboarding and sign in through the supported UI. Select your existing Buddy from your account/library, or use the existing supported character import if you have an export. Keep his persona and voice selection. Re-enter any required ElevenLabs secret through Settings yourself; no credentials or token files were copied. Select your existing ChatGPT-plan connection and inspect its available model list. The reported Luna baseline is a preference, not a claim about authenticated availability. Existing model/voice settings remain available in Settings.
+
+Start a voice call with Buddy, share a game window, and open **Buddy** at the top right of the call. Configure before returning to the game. The profile panel is in the main call window; use global shortcuts while the game is foreground.
+
+## Essential controls
+
+- **Ctrl+Alt+F:** toggle focus. Focus cancels unsolicited work/audio while direct questions remain available.
+- **Ctrl+Alt+I:** inspect the shared view using the inspection question entered in the panel. A readable current detailed snapshot is attached; an armed referred-to view can accompany it.
+- **Ctrl+Alt+Space:** toggle deliberate microphone input when push-to-talk is enabled. Press to begin, speak, press to finish. This is toggle-to-talk, not a global hold key. Right Alt also works while the app itself has keyboard focus.
+- Mic mute, output mute, stop speaking and stop sharing remain separate. Focus does not mute the microphone or stop selected-window capture.
+- Spoken exact commands include `focus`, `let's chat`, `just keep me company`, `less commentary`, `ask me a trivia question`. Quoted/game dialogue does not invoke these commands.
+
+Shortcuts may be unavailable if another application has reserved them. The panel buttons remain the fallback. No automatic speaker/addressee recognition is promised: enable deliberate input when chatting with friends.
+
+## Defaults and usage
+
+Balanced sociability; advice on request; checked trivia enabled; hints first; generic profile; clips off. Automatic model requests are locally bounded (60-second minimum for Chatty, 120 seconds for Balanced, increasing engagement backoff, 6 per ten minutes and 60 per share session). Unsolicited playback is capped at two exposed turns per ten minutes. Direct requests bypass those unsolicited limits, not provider or account quotas. Turning on focus suppresses automatic inference; silence still counts toward request admission.
+
+Unknown attention is conservative. Say **let's chat** to invite initiative; recent direct input also supplies a bounded invitation. Busy cues suppress it. These are coarse interruptibility hints, not reliable combat/cutscene recognition. Do not judge success solely by the number of remarks.
+
+Diagnostics show actual resolved model/provider/effort where known, fallback and metadata. Unknown consumption stays unknown. This candidate runs no automatic paid benchmark. For the first live smoke check, choose one direct question, one inspect request and one trivia exchange; further ordinary play uses your normal provider limits. Do not enable an automated benchmark without an explicit spending/request cap.
+
+## One ordinary-play round
+
+Use two contrasting games you already own. No new installation is needed.
+
+1. Share a window and have an ordinary conversation. Invite chat; leave room for one unsolicited opener. Ignore it and check that Buddy does not nag or immediately replace it.
+2. Tell him something unrelated to the screen. Change scenes; check the conversation is preserved.
+3. During demanding play, toggle Focus. Ask a direct question. Release focus when ready, without expecting a burst of queued remarks.
+4. Show a readable item, quest panel or settings page and use Inspect. Then show something ambiguous. Look for a useful supported answer and honest limits. Start referring to one view and switch before finishing to test the referent/current distinction.
+5. Pin a profile with title/version, hints-first preference and a small sourced note. Switch to another profile; identity and unrelated conversation should survive, while old game assumptions should not.
+6. Request trivia, answer it, then ask something unrelated. It should use the checked answer key without forcing the topic back.
+7. Enable deliberate input while speaking to friends. Outside the input window, no new Buddy microphone turn should be created.
+8. Mark one interaction useful, annoying or wrong. Refresh diagnostics and export feedback from the panel. Export contains metadata, no screenshots, transcripts, reference text or credentials. Clear diagnostics when finished.
+
+Give one consolidated verdict: enjoyable, useful, distracting, inaccurate or too slow, with a few marked examples. Evaluate companionship and visual help separately. Mock tests cannot establish either subjective result.
+
+## Safe rollback
+
+Close Buddy V1 and reopen your normal installed Sei shortcut. No installation or update channel was replaced. Disable **Buddy V1 experiment** in the panel to compare the stock Backseat path inside the isolated profile. Keep quiet/on-request settings as another comparison.
+
+Keep `%APPDATA%/Buddy V1` for continuation. If you later want to remove experimental data, close the experiment and rename that exact folder first; no deletion is necessary for rollback. Do not delete or modify `%APPDATA%/Sei`. Knowledge restore is in the panel and refuses to overwrite knowledge changed since compaction.
+
+## Developer recheck
+
+Use the local Node 22 runtime from `C:/Temp/buddy-v1-runtime/node-v22.23.5-win-x64` in the current shell PATH, then `npm run typecheck`, targeted tests, and `npm run build`. `node scripts/smoke-buddy.mjs` launches a separate smoke profile without signing in or making model requests; `--evidence` explicitly opts into a local screenshot. See VERIFICATION.md for exact completed checks and inherited failures.

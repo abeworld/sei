@@ -1,3 +1,4 @@
+import type { BuddyConfig, BuddyDiagnostics } from './buddyPolicy';
 /**
  * IPC contract between main, preload, and renderer.
  *
@@ -869,6 +870,7 @@ export interface CallOverlayState {
  * renderer-side SpokenLineContext (lib/voice/voiceBridge.ts) structurally.
  */
 export interface SpokenLineContext {
+  buddy?: { turnId: string; unsolicited: boolean; sessionId: string };
   /** The line of this same reply spoken immediately before this one. */
   prev?: string;
   /** Another line of this same reply is known to follow this one. */
@@ -1861,6 +1863,17 @@ export const ReportSubmitArgsSchema = z.object({
  * with `api: RendererApi`. Main registers ipcMain.handle for every request/response method.
  */
 export interface RendererApi {
+  onBuddyConfig(cb: (characterId: string, config: BuddyConfig) => void): Unsubscribe;
+  onBuddyShortcut(cb: (action: 'focus' | 'inspect' | 'talk') => void): Unsubscribe;
+  knowledgeRestoreCompaction(characterId: string): Promise<void>;
+  buddyGet(characterId: string): Promise<BuddyConfig>;
+  buddySet(characterId: string, config: BuddyConfig): Promise<BuddyConfig>;
+  buddyFocus(characterId: string, focus: boolean): Promise<void>;
+  buddyClearDiagnostics(characterId: string): Promise<void>;
+  buddyDiagnostics(characterId: string): Promise<BuddyDiagnostics>;
+  buddyFeedback(characterId: string, verdict: 'useful' | 'annoying' | 'wrong'): Promise<void>;
+  buddyDelivery(characterId: string, turnId: string, state: 'started' | 'completed' | 'interrupted' | 'discarded'): Promise<void>;
+
   // Bot supervision (request/response with timeouts — main enforces).
   // `stop(id)` stops one summoned character; `stop()` (no id) stops every
   // active session (used by sign-out / account-swap teardown).
@@ -3585,6 +3598,7 @@ export const IpcChannel = {
     update: 'knowledge:update',
     delete: 'knowledge:delete',
     compact: 'knowledge:compact',
+    restoreCompaction: 'knowledge:restore-compaction',
   },
   config: {
     get: 'config:get',
@@ -3683,6 +3697,7 @@ export const IpcChannel = {
   // Protocol details in src/shared/backseatIpc.ts. `tick`, `gate` and
   // `saveClip` all flow renderer -> main because the renderer owns capture and
   // main owns every model call.
+  buddy: { get: 'buddy:get', set: 'buddy:set', focus: 'buddy:focus', diagnostics: 'buddy:diagnostics', feedback: 'buddy:feedback', delivery: 'buddy:delivery', shortcut: 'buddy:shortcut', config: 'buddy:config', clear: 'buddy:clear' },
   backseat: {
     sources: 'backseat:sources',
     start: 'backseat:start',

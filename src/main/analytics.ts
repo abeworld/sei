@@ -116,6 +116,7 @@ export async function initAnalytics(): Promise<void> {
 }
 
 async function initAnalyticsInner(): Promise<void> {
+  if (process.env.SEI_BUDDY_V1 === '1') { optedOut = true; initDone = true; preInitQueue.length = 0; return; }
   try {
     appVersion = app.getVersion();
   } catch {

@@ -99,12 +99,12 @@ export async function buildLocalProviderFor(
     // 261017 (issue #46): ChatGPT plan. The credential is main's OAuth
     // session (tokens never leave main); no api_key.bin involved.
     const r = await resolveChatgptModel(modelOverride ?? entry.model);
-    return createChatgptProvider({
+    return { ...createChatgptProvider({
       model: r.model,
       reasoningEffort: r.reasoningEffort,
       vision: r.vision,
       session: chatgptSession(),
-    });
+    }), reasoningEffort: r.reasoningEffort, requestedModel: modelOverride ?? entry.model };
   }
   // Every remaining provider needs the BYOK key. Missing → the same visible
   // failure class as Anthropic BYOK (never a silent cloud fallback).
