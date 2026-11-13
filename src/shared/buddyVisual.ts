@@ -49,3 +49,19 @@ export function buddyDetailPlan(sourceWidth: number, sourceHeight: number, inclu
   }
   return plan;
 }
+
+/** Normalized coordinates are local UI data; snapshots never widen the shared source. */
+export interface InspectionRegion { x: number; y: number; width: number; height: number; }
+export function inspectionRect(width: number, height: number, region: InspectionRegion): DetailRect {
+  if (![width,height,region.x,region.y,region.width,region.height].every(Number.isFinite) || width < 1 || height < 1 || region.width <= 0 || region.height <= 0) throw new Error('Invalid inspection region');
+  const x = Math.max(0, Math.min(width - 1, Math.floor(region.x * width)));
+  const y = Math.max(0, Math.min(height - 1, Math.floor(region.y * height)));
+  const right = Math.max(x + 1, Math.min(width, Math.ceil((region.x + region.width) * width)));
+  const bottom = Math.max(y + 1, Math.min(height, Math.ceil((region.y + region.height) * height)));
+  return {x, y, width: right - x, height: bottom - y};
+}
+export function inspectionTiles(width: number, height: number, region: InspectionRegion): DetailRect[] {
+  const rect = inspectionRect(width,height,region);
+  const split = buddyDetailPlan(rect.width, rect.height, true);
+  return split.tiles.length ? split.tiles.map(t=>({...t,x:t.x+rect.x,y:t.y+rect.y})) : [rect];
+}

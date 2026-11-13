@@ -1,3 +1,4 @@
+import {INSPECTION_TTL_MS} from './inspectionSnapshot';
 /**
  * Backseat capture controller (260728) — the renderer half of the session.
  *
@@ -107,7 +108,7 @@ export interface CaptureHandle {
    * BackseatTick.mic); `t0`/`t1` are the utterance's span, used to judge
    * whether the shared window was playing speech under it.
    */
-  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }) => Promise<void>;
+  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail: BackseatDetail; valid?: () => boolean}) => Promise<void>;
   /**
    * The companion just said something. Push the scheduled look back a full
    * fresh interval: main already spoke about these seconds, and an idle tick
@@ -699,6 +700,7 @@ export async function startCapture(
     grid: Grid,
     extra: {
       text?: string;
+      awaitOutcome?: boolean;
       detail?: { referent?: BackseatDetail; current?: BackseatDetail };
       joltReason?: 'gain' | 'color' | 'switch';
       sinceSwitchS?: number;
@@ -1005,10 +1007,15 @@ export async function startCapture(
         }
       })();
     },
-    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }) => {
-      if (stopped) return;
-      const sendProfile=useBuddyStore.getState().configs[characterId]?.selectedProfileId;
-      const sendValid=()=>!stopped&&useBuddyStore.getState().configs[characterId]?.selectedProfileId===sendProfile;
+    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail: BackseatDetail; valid?: () => boolean}) => {
+      if (stopped) {if(options?.detail)throw new Error('Share ended. Capture a fresh preview.');return;}
+      const profileKey=()=>{const c=useBuddyStore.getState().configs[characterId];return JSON.stringify(c?.profiles.find(p=>p.id===c.selectedProfileId));};
+      const sendProfile=profileKey();
+      const sendValid=()=>{
+        const valid=!stopped && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
+        if(!valid&&options?.detail)throw new Error('Inspection expired or the share/profile changed. Capture a fresh preview.');
+        return valid;
+      };
       const buddyCfg=useBuddyStore.getState().configs[characterId];
       const command=buddyCfg?.enabled?buddyCommand(text):null;
       if(command==='focus'||command==='chat') await useBuddyStore.getState().focus(characterId,command==='focus');
@@ -1027,15 +1034,16 @@ export async function startCapture(
       if (!sendValid())return;
       if (!grid) {
         heldDetail=null;
-        await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],captureUnavailable:true});
+        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:options?.detail?.capturedAt??Date.now(),text,frameAges:[],...(options?.detail?{detail:{current:options.detail},awaitOutcome:true}:{captureUnavailable:true})});
+        if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
         return;
       }
       // What the game said around the moment they reacted to — the flush
       // window reaches back far enough to cover a held grid's span.
-      const visual = useBuddyStore.getState().configs[characterId]?.enabled && buddyNeedsVisualDetail(text);
-      const referent = heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
+      const visual = useBuddyStore.getState().configs[characterId]?.enabled && (!!options?.detail || buddyNeedsVisualDetail(text));
+      const referent = !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
       heldDetail = null;
-      const current = visual ? await detail(true) : null;
+      const current = visual ? options?.detail ?? await detail(true) : null;
       if (!sendValid()) return;
       if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
       const detailViews = visual ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
@@ -1058,7 +1066,8 @@ export async function startCapture(
           }
         : undefined;
       if(!sendValid())return;
-      await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(micInfo ? { mic: micInfo } : {}) });
+      const outcome=await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(options?.detail?{awaitOutcome:true}:{}), ...(micInfo ? { mic: micInfo } : {}) });
+      if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
     },
     noteSpoke: () => {
       lastSpokeLocalAt = Date.now();

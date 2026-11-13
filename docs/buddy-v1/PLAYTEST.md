@@ -50,3 +50,12 @@ Keep `%APPDATA%/Buddy V1` for continuation. If you later want to remove experime
 ## Developer recheck
 
 Use the local Node 22 runtime from `C:/Temp/buddy-v1-runtime/node-v22.23.5-win-x64` in the current shell PATH, then `npm run typecheck`, targeted tests, and `npm run build`. `node scripts/smoke-buddy.mjs` launches a separate smoke profile without signing in or making model requests; `--evidence` explicitly opts into a local screenshot. See VERIFICATION.md for exact completed checks and inherited failures.
+
+
+## Additional correction and region tools
+
+The Buddy panel now shows Heard you say and Corrected question. Edit and press Send correction to submit an explicitly targeted correction; earlier history is retained.
+
+For tiny tooltips, Choose screen region opens a frozen local preview of your selected shared window. Drag a rectangle (or use percentage fields), then Send selected region. Opening/editing a preview makes no model request. Discard/Escape closes it, and it expires after one minute. Share, call or pinned-profile changes clear it. No screenshot is saved by this feature.
+
+If local speech processing cannot keep up, it drops stale/queued work and displays a notice; pause between questions or try Balanced quality. See USABILITY-IMPROVEMENTS.md for offline test evidence and limits.

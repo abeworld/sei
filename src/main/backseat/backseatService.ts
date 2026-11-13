@@ -1512,13 +1512,13 @@ async function runTurn(
       ? [
           {
             type: "text",
-            text: `CURRENT detail at ${tick.detail.current.capturedAt}, ${tick.detail.current.width}x${tick.detail.current.height}; do not merge it with the referred-to state.`,
+            text: `${tick.detail.current.frozen ? "FROZEN selected snapshot (not live)" : "CURRENT detail"} at ${tick.detail.current.capturedAt}, ${tick.detail.current.width}x${tick.detail.current.height}; do not merge it with the referred-to state.`,
           },
           image(strip(tick.detail.current.dataUrl)),
         ]
       : []),
     ...(buddy && tick.detail?.current?.tiles ? tick.detail.current.tiles.flatMap((tile, i) => [
-      {type:'text', text:`CURRENT native text crop ${i+1}: source region x=${tile.x}, y=${tile.y}, ${tile.width}x${tile.height}, at ${tile.capturedAt}. These are regions of the SAME current screen, not separate moments. Read tooltip/quest/item labels here; overview supplies location.`},
+      {type:'text', text:`${tick.detail?.current?.frozen ? "FROZEN selected snapshot" : "CURRENT"} native text crop ${i+1}: source region x=${tile.x}, y=${tile.y}, ${tile.width}x${tile.height}, at ${tile.capturedAt}. These are regions of one captured screen, not separate moments. Read tooltip/quest/item labels here; overview supplies location.`},
       image(strip(tile.dataUrl)),
     ]) : []),
     {

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../../lib/ipcClient', () => ({ sei: {} }));
 vi.mock('../../lib/stores/useBackseatStore', () => ({ useBackseatStore: (fn: any) => fn({ sourceName: 'Pinned game window' }), backseatCapture: () => null }));
-vi.mock('../../lib/stores/useVoiceStore', () => ({ useVoiceStore: { getState: () => ({ status: 'live', callCharacterId: 'buddy' }) } }));
+vi.mock('../../lib/stores/useVoiceStore', () => ({ useVoiceStore: Object.assign((fn:any)=>fn({status:'live',callCharacterId:'buddy',lastHeard:'Which weapon?',transcriptionNotice:''}), {getState:()=>({status:'live',callCharacterId:'buddy',sendCorrectedTranscript:vi.fn()})}) }));
 vi.mock('../../lib/stores/useUiStore', () => ({ useUiStore: (fn: any) => fn({ callMuted: false, callDeafened: false }) }));
 vi.mock('../../lib/stores/useBuddyStore', async (original) => { const actual = await original<typeof import('../../lib/stores/useBuddyStore')>(); return { ...actual, useBuddyStore: Object.assign((selector: any) => selector(actual.useBuddyStore.getState()), actual.useBuddyStore) }; });
 import { BuddyControls } from './BuddyControls';
@@ -14,7 +14,7 @@ describe('Buddy controls rendered content', () => {
     it('renders independent controls, inspection, profiles, references and feedback', () => {
         useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true } } });
         const html = renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
-        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question'])
+        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question', 'Corrected question', 'Send correction', 'Choose screen region'])
             expect(html).toContain(label);
         expect(html).toContain('Pinned game window');
     });

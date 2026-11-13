@@ -59,3 +59,11 @@ describe('Buddy detail image geometry', () => {
     expect(()=>buddyDetailPlan(w,h,true)).toThrow('Invalid detail source dimensions');
   });
 });
+
+import {inspectionRect,inspectionTiles} from './buddyVisual';
+describe('user-selected native regions',()=>{
+ it('keeps small tooltip crops at source pixel resolution',()=>{expect(inspectionTiles(3840,2160,{x:.7,y:.7,width:.2,height:.2})).toEqual([{x:2688,y:1512,width:768,height:432}]);});
+ it('clamps edge selections and never reads outside the selected source',()=>{const r=inspectionRect(1920,1080,{x:.9,y:.9,width:.5,height:.5});expect(r).toEqual({x:1728,y:972,width:192,height:108});});
+ it('splits a full 4K area into at most four native crops',()=>{const tiles=inspectionTiles(3840,2160,{x:0,y:0,width:1,height:1});expect(tiles).toHaveLength(4);for(const t of tiles){expect(t.width).toBeLessThanOrEqual(2048);expect(t.x+t.width).toBeLessThanOrEqual(3840);expect(t.y+t.height).toBeLessThanOrEqual(2160);}});
+ it('rejects empty and nonfinite coordinates',()=>{expect(()=>inspectionRect(100,100,{x:0,y:0,width:0,height:1})).toThrow();expect(()=>inspectionRect(100,100,{x:NaN,y:0,width:1,height:1})).toThrow();});
+});

@@ -1,3 +1,5 @@
+import {TranscriptCorrection} from './TranscriptCorrection';
+import {InspectionRegion} from './InspectionRegion';
 import React, { useEffect, useState } from 'react';
 import { sei } from '../../lib/ipcClient';
 import { useBuddyStore } from '../../lib/stores/useBuddyStore';
@@ -52,6 +54,11 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <p>View: {source ?? 'not sharing'} · Mic: {microphone ? 'muted' : c.pushToTalk && !held ? 'closed (push-to-talk)' : 'open'} · Buddy audio: {outputMuted ? 'muted' : 'on'}</p>
  <button style={control} disabled={!c.enabled} onClick={focus}>{c.focus ? 'Release focus' : 'Focus'} (Ctrl+Alt+F)</button>{' '}
  <button style={control} onClick={() => useVoiceStore.getState().interrupt()}>Stop speaking</button>
+ <TranscriptCorrection characterId={characterId}/>
+ <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
+ <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
+ <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`Think it through: ${question}`)}>Think through this question</button>
+ <InspectionRegion characterId={characterId} question={question}/>
  <label style={label}>Sociability<select style={control} value={c.sociability} onChange={e => save({ sociability: e.target.value as BuddyConfig['sociability'] })}><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="chatty">Chatty</option></select></label>
  <label style={label}>Unsolicited advice<select style={control} value={c.advice} onChange={e => save({ advice: e.target.value as BuddyConfig['advice'] })}><option value="on-request">On request</option><option value="occasional">Occasional</option><option value="proactive">Proactive suggestions</option></select></label>
  <label style={label}><span><input type="checkbox" checked={c.trivia} onChange={e => save({ trivia: e.target.checked })}/> Occasional checked trivia</span></label>
@@ -64,10 +71,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <label style={label}>Game-help reasoning<select style={control} value={c.strategyReasoning ?? 'adaptive'} onChange={e=>save({strategyReasoning:e.target.value as BuddyConfig['strategyReasoning']})}><option value="adaptive">Adaptive · deeper for strategy questions</option><option value="standard">Standard · current model settings</option></select></label>
  <label style={label}>ChatGPT model for deeper game help<select style={control} value={c.strategyModel ?? ''} onChange={e=>save({strategyModel:e.target.value})}><option value="">Current model · higher supported reasoning</option>{models.map(m=><option key={m.id} value={m.id}>{m.label??m.id}</option>)}</select></label>
  <p>Only direct strategy questions escalate. Banter and trivia retain the normal model. Higher reasoning can take longer and consume more allowance. Other providers keep their existing route.</p>
- <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`Think it through: ${question}`)}>Think through this question</button>
  <label style={label}><span><input type="checkbox" checked={c.clips} onChange={e => save({ clips: e.target.checked })}/> Record rolling clips (applies on next share)</span></label>
- <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
- <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
  <label style={label}>Pinned game profile<select style={control} value={c.selectedProfileId} onChange={e => save({ selectedProfileId: e.target.value })}>{c.profiles.map(p => <option key={p.id} value={p.id}>{p.title || 'Untitled game'}</option>)}</select></label>
  <button style={control} disabled={c.profiles.length >= 20} onClick={() => { const id = crypto.randomUUID(); save({ selectedProfileId: id, profiles: [...c.profiles, { id, title: 'New game', version: '', spoilers: 'hints-first', notes: '' }] }); }}>Create profile</button>
  {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Version / mode<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label><label style={label}>Spoilers<select style={control} value={profile.spoilers} onChange={e => updateProfile({ spoilers: e.target.value as 'hints-first' | 'allowed' })}><option value="hints-first">Hints first</option><option value="allowed">Full solutions allowed</option></select></label><label style={label}>Scoped references / notes (include sources)<textarea style={control} rows={4} maxLength={16000} value={profile.notes} onChange={e => updateProfile({ notes: e.target.value })}/></label><label style={label}>Attach small text reference<input type="file" accept=".txt,.md" onChange={e => { const file = e.target.files?.[0]; if (!file)

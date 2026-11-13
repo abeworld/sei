@@ -577,6 +577,8 @@ export interface BackseatDetailTile {
   x: number; y: number;
 }
 export interface BackseatDetail {
+  /** Explicit local inspection snapshot rather than a newly sampled live frame. */
+  frozen?: boolean;
   dataUrl: string; capturedAt: number; width: number; height: number;
   sourceWidth?: number; sourceHeight?: number;
   /** At most four native-resolution crops; current direct visual questions only. */
@@ -584,6 +586,8 @@ export interface BackseatDetail {
 }
 
 export interface BackseatTick {
+  /** Explicit region inspection waits for the result; normal capture ticks stay nonblocking. */
+  awaitOutcome?: boolean;
   captureUnavailable?: boolean;
   /** On-demand source-detail views; never part of automatic observations. */
   detail?: { referent?: BackseatDetail; current?: BackseatDetail };

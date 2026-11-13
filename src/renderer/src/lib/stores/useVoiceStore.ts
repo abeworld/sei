@@ -141,6 +141,8 @@ interface VoiceState {
   reconnecting: boolean;
   /** Last transcribed player utterance (caption line). */
   lastHeard: string;
+  transcriptionNotice: string;
+  sendCorrectedTranscript: (text: string, original?: string) => void;
   /** Last companion line sent to TTS (caption line). */
   lastSpoken: string;
   /** Which companion said `lastSpoken` (caption attribution). */
@@ -1470,7 +1472,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // Whatever they said, the question is no longer hanging (260730).
     idleAwaitingAnswer = false;
     idleQuestionNudged = false;
-    set({ lastHeard: text });
+    set({ lastHeard: text, transcriptionNotice: '' });
     // 260708: EVERY participant gets a real turn for every player utterance —
     // in-game or not. In-game recipients route to their game brain, which
     // carries the group-addressing guidance and decides for itself whether the
@@ -1583,7 +1585,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const mySeq = ++directorSeq; // the player takes the floor: cancel running banter
       clearTurnCapture();
       lastReactorId = null;
-      set({ lastHeard: text });
+      set({ lastHeard: text, transcriptionNotice: '' });
       for (const id of s.participants) {
         if (id !== characterId) {
           void sei.voiceObserve?.({ characterId: id, from: 'player', text }).catch(() => {});
@@ -1677,6 +1679,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     userSpeaking: false,
     reconnecting: false,
     lastHeard: '',
+    transcriptionNotice: '',
     lastSpoken: '',
     lastSpokenId: null,
     callNotice: '',
@@ -1732,6 +1735,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         userSpeaking: false,
         reconnecting: false,
         lastHeard: '',
+    transcriptionNotice: '',
         lastSpoken: '',
         lastSpokenId: null,
         callNotice: '',
@@ -1980,6 +1984,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
                   set({ sttFallbackPrompt: true });
                 }
               : undefined,
+          onLocalOverload: () => {
+            if (session === mySession) set({transcriptionNotice:'Local speech recognition fell behind. Pause between questions or try Balanced quality.'});
+          },
           onStatus: (status, detail) => {
             if (session !== mySession) return;
             set({ connectingDetail: status === 'loading-model' && detail ? detail : null });
@@ -2279,6 +2286,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         userSpeaking: false,
         reconnecting: false,
         lastHeard: '',
+    transcriptionNotice: '',
         lastSpoken: '',
         lastSpokenId: null,
         callNotice: '',
@@ -2294,6 +2302,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       useUiStore.getState().endCall();
     },
 
+    sendCorrectedTranscript: (text, original) => {
+      const value = text.trim().slice(0, 2800);
+      if (!value || get().status !== 'live' || !get().participants.length) return;
+      cutCompanions();
+      const recognized = (original ?? get().lastHeard).slice(0, 600);
+      dispatchUserTurn(`Speech-recognition correction. Earlier recognized words: ${JSON.stringify(recognized)}. Intended words: ${value}`);
+      set({lastHeard:value});
+    },
     interrupt: () => {
       const s = get();
       if (s.status !== 'live' || !s.participants.length) return;

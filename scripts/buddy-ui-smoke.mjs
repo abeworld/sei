@@ -8,8 +8,8 @@ const root = process.cwd();
 const mockIpc = `const config={enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={llmListModels:async()=>({models:[{id:'deliberate',label:'Deliberate model',vision:'yes'}]}),buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:()=>()=>{},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[]}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{}};`;
 const mocks = {
     '/lib/ipcClient.ts': mockIpc,
-    '/lib/stores/useBackseatStore.ts': `export const useBackseatStore=fn=>fn({sourceName:'Offline test window'});export const backseatCapture=()=>({sendUserTick:async text=>{window.testInspect=text;}});`,
-    '/lib/stores/useVoiceStore.ts': `export const useVoiceStore={getState:()=>({status:'live',callCharacterId:'buddy',interrupt:()=>{}})};`,
+    '/lib/stores/useBackseatStore.ts': `const canvas=document.createElement('canvas');canvas.width=3840;canvas.height=2160;const ctx=canvas.getContext('2d');ctx.fillStyle='#17283e';ctx.fillRect(0,0,3840,2160);ctx.fillStyle='#fff';ctx.font='28px sans-serif';ctx.fillText('Synthetic tooltip: Copper Sword',2800,1700);const stream=canvas.captureStream(10);setInterval(()=>{ctx.fillRect(0,0,1,1);},100);const capture={stream,sendUserTick:async(text,mic,options)=>{window.testInspect=text;window.testDetail=options?.detail;}};export const useBackseatStore=fn=>fn({sourceName:'Offline test window',sharingFor:'buddy',stream});export const backseatCapture=()=>capture;`,
+    '/lib/stores/useVoiceStore.ts': `import {create} from 'zustand';export const useVoiceStore=create(()=>({status:'live',callCharacterId:'buddy',lastHeard:'Which axe am I using?',transcriptionNotice:'',interrupt:()=>{},sendCorrectedTranscript:(text,original)=>{window.testCorrection={text,original};}}));`,
     '/lib/stores/useUiStore.ts': `export const useUiStore=fn=>fn({callMuted:false,callDeafened:false});`,
 };
 const server = await createServer({ configFile: false, root: path.join(root, 'src/renderer'), resolve: { alias: { '@shared': path.join(root, 'src/shared') } }, plugins: [{ name: 'buddy-offline-fixture', enforce: 'pre', resolveId(id) { if (id === '/__buddy-entry.tsx')
@@ -41,6 +41,25 @@ try {
     await page.getByRole('button', { name: 'Finish talking', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Inspect view (Ctrl+Alt+I)', exact: true }).click();
     await page.waitForFunction(() => window.testInspect?.startsWith('Inspect'));
+    await page.getByRole('textbox',{name:'Corrected question',exact:true}).fill('Which sword am I using?');
+    await page.getByRole('button',{name:'Send correction',exact:true}).click();
+    await page.waitForFunction(()=>window.testCorrection?.text==='Which sword am I using?'&&window.testCorrection?.original==='Which axe am I using?');
+    await page.getByRole('button',{name:'Choose screen region',exact:true}).click();
+    await page.getByRole('dialog',{name:'Choose inspection area'}).waitFor();
+    const bounds=await page.getByAltText('Frozen shared window for region selection').boundingBox();
+    await page.mouse.move(bounds.x+bounds.width*.25,bounds.y+bounds.height*.25);await page.mouse.down();
+    await page.mouse.move(bounds.x+bounds.width*.5,bounds.y+bounds.height*.5,{steps:4});await page.mouse.up();
+    const draggedWidth=Number(await page.getByRole('spinbutton',{name:'Region width (%)',exact:true}).inputValue());
+    if(Math.abs(draggedWidth-25)>1)throw new Error('Pointer region selection did not update');
+    for(const [name,value] of [['x','70'],['y','70'],['width','20'],['height','20']]) await page.getByRole('spinbutton',{name:`Region ${name} (%)`,exact:true}).fill(value);
+    await page.getByRole('button',{name:'Send selected region',exact:true}).click();
+    await page.getByRole('dialog',{name:'Choose inspection area'}).waitFor({state:'hidden'});
+    const selected=await page.evaluate(async()=>{const d=window.testDetail,t=d.tiles[0];const img=new Image();img.src=t.dataUrl;await img.decode();return {width:img.width,height:img.height,x:t.x,y:t.y,frozen:d.frozen,sourceWidth:d.sourceWidth,sourceHeight:d.sourceHeight};});
+    if(JSON.stringify(selected)!==JSON.stringify({width:768,height:432,x:2688,y:1512,frozen:true,sourceWidth:3840,sourceHeight:2160}))throw new Error(`Incorrect native selection ${JSON.stringify(selected)}`);
+    await page.getByRole('button',{name:'Choose screen region',exact:true}).click();
+    await page.getByRole('dialog',{name:'Choose inspection area'}).waitFor();
+    await page.evaluate(async()=>{const {useBuddyStore}=await import('/src/lib/stores/useBuddyStore.ts');const c=useBuddyStore.getState().configs.buddy;await useBuddyStore.getState().save('buddy',{...c,profiles:c.profiles.map(p=>({...p,version:'changed during preview'}))});});
+    await page.getByRole('dialog',{name:'Choose inspection area'}).waitFor({state:'hidden'});
     await page.getByRole('button', { name: 'Create profile', exact: true }).click();
     await page.getByRole('textbox', { name: 'Exact title', exact: true }).fill('Offline game');
     await page.waitForFunction(() => window.testConfig?.profiles.some(p => p.title === 'Offline game'));
@@ -52,7 +71,7 @@ try {
     await page.getByText('Diagnostic metadata deleted.', { exact: true }).waitFor();
     await page.locator('aside > div').evaluate(el => {el.scrollTop = 0;});
     await page.screenshot({ path: path.join(root, 'docs/buddy-v1-controls-smoke.png') });
-    console.log('PASS: real Electron rendered controls: focus, sociability, PTT, inspect, profile edit, feedback, diagnostics/delete. Offline IPC fixture only.');
+    console.log('PASS: real Electron rendered controls: focus, speech correction, native selected-area pixels, profile invalidation, sociability, PTT, inspect, profile edit, feedback and diagnostics. Synthetic stream/mocked IPC only.');
 }
 finally {
     await app?.close();

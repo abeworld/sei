@@ -1690,12 +1690,15 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         // session). Anything the service reads off a tick must be declared here.
         gridSmall: z.string().max(4_000_000).optional(),
         captureUnavailable: z.boolean().optional(),
+        awaitOutcome: z.boolean().optional(),
         detail: z.object({
           referent: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560),
+            frozen: z.boolean().optional(),
             sourceWidth: z.number().int().positive().max(3840).optional(), sourceHeight: z.number().int().positive().max(3840).optional(),
             tiles: z.array(z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560), x: z.number().int().min(0).max(3840), y: z.number().int().min(0).max(3840) })).max(4).optional(),
           }).optional(),
           current: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560),
+            frozen: z.boolean().optional(),
             sourceWidth: z.number().int().positive().max(3840).optional(), sourceHeight: z.number().int().positive().max(3840).optional(),
             tiles: z.array(z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560), x: z.number().int().min(0).max(3840), y: z.number().int().min(0).max(3840) })).max(4).optional(),
           }).optional(),
@@ -1720,7 +1723,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // 261023: the opening look waits for its turn and says how it went, so
     // the renderer can take a failed or empty one again (shouldRetryOpening).
     // The renderer sends it from a detached task, never its capture loop.
-    if (tick.kind === 'start') return await backseat.handleTick(tick).catch(() => 'failed' as const);
+    if (tick.kind === 'start' || (tick.kind === 'user' && tick.awaitOutcome)) return await backseat.handleTick(tick).catch(() => 'failed' as const);
     // Fire and forget: the renderer must not block its capture loop on a turn
     // that takes a second or more.
     void backseat.handleTick(tick).catch(() => {});
