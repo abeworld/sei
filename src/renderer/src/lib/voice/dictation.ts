@@ -38,7 +38,7 @@ const MODEL_LOAD_TIMEOUT_MS = 180_000;
 
 export interface Dictation {
   /** Renderer-side mute: discard mic input without stopping the stream. */
-  setMuted(muted: boolean): void;
+  setMuted(muted: boolean, finish?: boolean): void;
   /** Half-duplex hold — true while companion audio is playing. 260705: no
    * longer a hard discard — during hold the VAD keeps listening at an
    * ELEVATED threshold so the player can barge in (see onBargeIn). */
@@ -1689,7 +1689,8 @@ export async function createDictation(opts: {
   sink.connect(ctx.destination);
 
   return {
-    setMuted(m) {
+    setMuted(m, finish = false) {
+      if (m && finish && inSpeech && !suspect) flushUtterance();
       muted = m;
       if (m && inSpeech) resetUtterance();
     },

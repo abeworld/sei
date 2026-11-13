@@ -1,0 +1,36 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+vi.mock('../../lib/ipcClient', () => ({ sei: {} }));
+vi.mock('../../lib/stores/useBackseatStore', () => ({ useBackseatStore: (fn: any) => fn({ sourceName: 'Pinned game window' }), backseatCapture: () => null }));
+vi.mock('../../lib/stores/useVoiceStore', () => ({ useVoiceStore: { getState: () => ({ status: 'live', callCharacterId: 'buddy' }) } }));
+vi.mock('../../lib/stores/useUiStore', () => ({ useUiStore: (fn: any) => fn({ callMuted: false, callDeafened: false }) }));
+vi.mock('../../lib/stores/useBuddyStore', async (original) => { const actual = await original<typeof import('../../lib/stores/useBuddyStore')>(); return { ...actual, useBuddyStore: Object.assign((selector: any) => selector(actual.useBuddyStore.getState()), actual.useBuddyStore) }; });
+import { BuddyControls } from './BuddyControls';
+import { useBuddyStore, buddyInputOpen } from '../../lib/stores/useBuddyStore';
+import { BUDDY_DEFAULTS } from '@shared/buddyPolicy';
+describe('Buddy controls rendered content', () => {
+    beforeEach(() => useBuddyStore.getState().reset());
+    it('renders independent controls, inspection, profiles, references and feedback', () => {
+        useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true } } });
+        const html = renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
+        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge'])
+            expect(html).toContain(label);
+        expect(html).toContain('Pinned game window');
+    });
+    it('renders focus and deliberate-input status without hiding direct inspection', () => {
+        useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true, focus: true, pushToTalk: true } } });
+        const html = renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
+        expect(html).toContain('Release focus');
+        expect(html).toContain('closed (push-to-talk)');
+        expect(html).toContain('Inspect view');
+    });
+    it('keeps microphone admission closed until deliberate input and closes after reset', () => {
+        useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true, pushToTalk: true } } });
+        expect(buddyInputOpen('buddy')).toBe(false);
+        useBuddyStore.setState({ pttHeld: true });
+        expect(buddyInputOpen('buddy')).toBe(true);
+        useBuddyStore.setState({ pttHeld: false });
+        expect(buddyInputOpen('buddy')).toBe(false);
+    });
+});

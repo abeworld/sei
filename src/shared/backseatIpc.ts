@@ -571,7 +571,14 @@ export function staleLineVerdict(ageMs: number, sceneDelta: number | null): bool
  * and the companion needs to know it is looking at the moment they reacted to
  * rather than the moment they stopped speaking.
  */
+export interface BackseatDetail {
+  dataUrl: string; capturedAt: number; width: number; height: number;
+}
+
 export interface BackseatTick {
+  captureUnavailable?: boolean;
+  /** On-demand source-detail views; never part of automatic observations. */
+  detail?: { referent?: BackseatDetail; current?: BackseatDetail };
   characterId: string;
   kind: BackseatTickKind;
   grid: string;

@@ -126,6 +126,8 @@ let currentGain = -100;
  *  the offline sim can run exactly this code over recorded footage. */
 const jolt = createJoltState();
 
+let detailRequest: string | null = null;
+let detailEncoding = false;
 let running = false;
 /** Frames seen vs samples encoded, surfaced for diagnostics. */
 let framesSeen = 0;
@@ -237,6 +239,22 @@ async function onFrame(frame: VideoFrame): Promise<void> {
   const srcW = frame.displayWidth;
   const srcH = frame.displayHeight;
   try {
+    if (detailRequest && !detailEncoding) {
+      const requestId = detailRequest;
+      detailRequest = null;
+      detailEncoding = true;
+      // One requested source-resolution view, capped at 2560 px, before cell downsampling.
+      const scale = Math.min(1, 2560 / Math.max(srcW, srcH));
+      const width = Math.max(1, Math.round(srcW * scale));
+      const height = Math.max(1, Math.round(srcH * scale));
+      const canvas = new OffscreenCanvas(width, height);
+      canvas.getContext('2d', { alpha: false })!.drawImage(frame, 0, 0, width, height);
+      void canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 }).then(async blob => {
+        const dataUrl = `data:image/jpeg;base64,${await b64(blob)}`;
+        if (running) self.postMessage({ type: 'detail', requestId, detail: { dataUrl, capturedAt: now, width, height } });
+      }).catch(() => self.postMessage({ type: 'detail', requestId, detail: null }))
+        .finally(() => { detailEncoding = false; });
+    }
     drawFitted(cellCtx!, frame, srcW, srcH, 0, 0, CELL_W, CELL_H);
     thumbCtx!.drawImage(frame, 0, 0, THUMB_W, THUMB_H);
   } finally {
@@ -460,6 +478,7 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
     | { type: 'start'; readable: ReadableStream<VideoFrame> }
     | { type: 'gain'; db: number }
     | { type: 'composite'; requestId: string }
+    | { type: 'detail'; requestId: string }
     | { type: 'stop' };
 
   if (msg.type === 'start') {
@@ -471,6 +490,7 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
     currentGain = msg.db;
     return;
   }
+  if (msg.type === 'detail') { detailRequest = msg.requestId; return; }
   if (msg.type === 'composite') {
     let out: Awaited<ReturnType<typeof composite>> = null;
     try {
@@ -483,6 +503,7 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
   }
   if (msg.type === 'stop') {
     running = false;
+    detailRequest = null;
     encodeCanvas = null;
     encodeCtx = null;
     smallCanvas = null;

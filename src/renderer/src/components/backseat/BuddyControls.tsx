@@ -1,0 +1,77 @@
+import React, { useEffect, useState } from 'react';
+import { sei } from '../../lib/ipcClient';
+import { useBuddyStore } from '../../lib/stores/useBuddyStore';
+import { useBackseatStore, backseatCapture } from '../../lib/stores/useBackseatStore';
+import { useVoiceStore } from '../../lib/stores/useVoiceStore';
+import { useUiStore } from '../../lib/stores/useUiStore';
+import { BUDDY_DEFAULTS, type BuddyConfig, type BuddyDiagnostics } from '@shared/buddyPolicy';
+export function BuddyControls({ characterId, initiallyOpen = false }: {
+    characterId: string;
+    initiallyOpen?: boolean;
+}): React.ReactElement {
+    const cfg = useBuddyStore(s => s.configs[characterId]);
+    const error = useBuddyStore(s => s.error);
+    const held = useBuddyStore(s => s.pttHeld);
+    const source = useBackseatStore(s => s.sourceName);
+    const microphone = useUiStore(s => s.callMuted);
+    const outputMuted = useUiStore(s => s.callDeafened);
+    const [diag, setDiag] = useState<BuddyDiagnostics | null>(null), [notice, setNotice] = useState('');
+    const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
+    const [open, setOpen] = useState(initiallyOpen);
+    const c = cfg ?? BUDDY_DEFAULTS;
+    const save = (patch: Partial<BuddyConfig>) => void useBuddyStore.getState().save(characterId, { ...c, ...patch });
+    const focus = () => void useBuddyStore.getState().focus(characterId, !useBuddyStore.getState().configs[characterId]?.focus);
+    const inspect = async () => { const capture = backseatCapture(); if (!capture) {
+        setNotice('Share a game window to inspect it. Ordinary voice conversation is still available.');
+        return;
+    } await capture.sendUserTick(question); setNotice('Inspection sent with bounded detailed evidence.'); };
+    useEffect(() => { void useBuddyStore.getState().load(characterId); }, [characterId]);
+    useEffect(() => sei.onBuddyShortcut?.(action => {
+        const s = useVoiceStore.getState();
+        if (s.callCharacterId !== characterId || s.status !== 'live')
+            return;
+        if (action === 'focus')
+            focus();
+        if (action === 'inspect')
+            void inspect();
+        if (action === 'talk')
+            useBuddyStore.setState(s => ({ pttHeld: !s.pttHeld }));
+    }), [characterId, question]);
+    const profile = c.profiles.find(p => p.id === c.selectedProfileId) ?? c.profiles[0];
+    const updateProfile = (patch: Partial<NonNullable<typeof profile>>) => { if (profile)
+        save({ profiles: c.profiles.map(p => p.id === profile.id ? { ...p, ...patch } : p) }); };
+    const exportFeedback = async () => { const diagnostic = await sei.buddyDiagnostics(characterId); const blob = new Blob([JSON.stringify({ version: 1, diagnostic, preferences: { sociability: c.sociability, advice: c.advice, focus: c.focus } }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = 'buddy-feedback.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Export contains diagnostic metadata only; no screenshots, transcript, notes or credentials.'); };
+    const label: React.CSSProperties = { display: 'grid', gap: 4, margin: '8px 0' };
+    const control: React.CSSProperties = { padding: 6, color: 'inherit', background: '#252a36', border: '1px solid #687080', borderRadius: 5 };
+    return <aside aria-label="Buddy companion controls" style={{ position: 'absolute', right: 16, top: 64, zIndex: 25, maxWidth: 380, width: 'calc(100% - 32px)', color: '#f5f5fa', fontSize: 13 }}>
+ <button style={control} onClick={() => setOpen(!open)} aria-expanded={open}>Buddy {c.focus ? ' · Focus' : ''} {held ? ' · Talking' : ''} {open ? '▴' : '▾'}</button>
+ {open && <div style={{ padding: 14, background: '#171c28f5', border: '1px solid #687080', borderRadius: 8, maxHeight: '70vh', overflowY: 'auto' }}>
+ <label style={label}><span><input type="checkbox" checked={c.enabled} onChange={e => save({ enabled: e.target.checked })}/> Buddy V1 experiment</span></label>
+ <p>View: {source ?? 'not sharing'} · Mic: {microphone ? 'muted' : c.pushToTalk && !held ? 'closed (push-to-talk)' : 'open'} · Buddy audio: {outputMuted ? 'muted' : 'on'}</p>
+ <button style={control} disabled={!c.enabled} onClick={focus}>{c.focus ? 'Release focus' : 'Focus'} (Ctrl+Alt+F)</button>{' '}
+ <button style={control} onClick={() => useVoiceStore.getState().interrupt()}>Stop speaking</button>
+ <label style={label}>Sociability<select style={control} value={c.sociability} onChange={e => save({ sociability: e.target.value as BuddyConfig['sociability'] })}><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="chatty">Chatty</option></select></label>
+ <label style={label}>Unsolicited advice<select style={control} value={c.advice} onChange={e => save({ advice: e.target.value as BuddyConfig['advice'] })}><option value="on-request">On request</option><option value="occasional">Occasional</option><option value="proactive">Proactive suggestions</option></select></label>
+ <label style={label}><span><input type="checkbox" checked={c.trivia} onChange={e => save({ trivia: e.target.checked })}/> Occasional checked trivia</span></label>
+ <button style={control} onClick={() => void backseatCapture()?.sendUserTick('Ask me a trivia question')}>Ask trivia now</button>{' '}
+ <button style={control} onClick={() => void backseatCapture()?.sendUserTick("Let's chat")}>Let's chat</button>
+ <label style={label}><span><input type="checkbox" checked={c.pushToTalk} onChange={e => save({ pushToTalk: e.target.checked })}/> Push-to-talk (Ctrl+Alt+Space toggles input)</span></label>
+ {c.pushToTalk && <button style={control} aria-pressed={held} onClick={() => useBuddyStore.setState({ pttHeld: !held })}>{held ? 'Finish talking' : 'Talk to Buddy'}</button>}
+ <label style={label}><span><input type="checkbox" checked={c.clips} onChange={e => save({ clips: e.target.checked })}/> Record rolling clips (applies on next share)</span></label>
+ <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
+ <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
+ <label style={label}>Pinned game profile<select style={control} value={c.selectedProfileId} onChange={e => save({ selectedProfileId: e.target.value })}>{c.profiles.map(p => <option key={p.id} value={p.id}>{p.title || 'Untitled game'}</option>)}</select></label>
+ <button style={control} disabled={c.profiles.length >= 20} onClick={() => { const id = crypto.randomUUID(); save({ selectedProfileId: id, profiles: [...c.profiles, { id, title: 'New game', version: '', spoilers: 'hints-first', notes: '' }] }); }}>Create profile</button>
+ {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Version / mode<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label><label style={label}>Spoilers<select style={control} value={profile.spoilers} onChange={e => updateProfile({ spoilers: e.target.value as 'hints-first' | 'allowed' })}><option value="hints-first">Hints first</option><option value="allowed">Full solutions allowed</option></select></label><label style={label}>Scoped references / notes (include sources)<textarea style={control} rows={4} maxLength={16000} value={profile.notes} onChange={e => updateProfile({ notes: e.target.value })}/></label><label style={label}>Attach small text reference<input type="file" accept=".txt,.md" onChange={e => { const file = e.target.files?.[0]; if (!file)
+            return; if (file.size > 16000) {
+            setNotice('Reference must be 16 KB or smaller.');
+            return;
+        } void file.text().then(notes => updateProfile({ notes })); }}/></label></>}
+ <p><button style={control} onClick={() => void sei.knowledgeRestoreCompaction(characterId).then(() => setNotice('Latest pre-compaction knowledge snapshot restored.')).catch(e => setNotice(String(e)))}>Restore knowledge before compaction</button></p>
+ <p>Mark the last interaction:</p>{(['useful', 'annoying', 'wrong'] as const).map(v => <button key={v} style={{ ...control, marginRight: 4 }} onClick={() => void sei.buddyFeedback(characterId, v).then(() => setNotice('Feedback saved as metadata.'))}>{v}</button>)}
+ <p><button style={control} onClick={() => void sei.buddyDiagnostics(characterId).then(setDiag)}>Refresh diagnostics</button>{' '}<button style={control} onClick={() => void exportFeedback()}>Export feedback</button>{' '}<button style={control} onClick={() => void sei.buddyClearDiagnostics(characterId).then(() => { setDiag(null); setNotice('Diagnostic metadata deleted.'); })}>Delete diagnostics</button></p>
+ {diag && <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{JSON.stringify(diag, null, 2)}</pre>}
+ <p role="status">{notice}</p>{error && <p role="alert">{error}</p>}
+ </div>}
+ </aside>;
+}

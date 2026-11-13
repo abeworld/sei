@@ -26,7 +26,7 @@ export function createStaleGate(
     if (!staleLineVerdict(age, delta)) return false;
     log(
       `[backseat] stale line dropped at ${when}: ${(age / 1000).toFixed(1)}s after its frame, ` +
-        `scene change ${delta === null ? 'unknown' : delta.toFixed(2)}: "${text.slice(0, 60)}"`,
+        `scene change ${delta === null ? 'unknown' : delta.toFixed(2)}`,
     );
     return true;
   };

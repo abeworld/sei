@@ -71,6 +71,7 @@ import {
   type BackseatStartTrigger,
 } from '../../../../shared/callEndReasons';
 import { sei } from '../ipcClient';
+import { useBuddyStore } from './useBuddyStore';
 import { t } from '../i18n';
 import { visionGateReason } from '../visionGate';
 import { useDataStore } from './useDataStore';
@@ -434,6 +435,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
       // to send ticks to.
       try {
         await sei.backseatStart(characterId, source.id, source.name, 'voice', game, trigger);
+        if(epoch===scopeEpoch)await useBuddyStore.getState().load(characterId);
       } catch (err) {
         // Refused because the account is changing (ACCOUNT_SWITCHING), or it
         // changed while main answered: resetForScope already reset the store.
@@ -588,6 +590,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
     },
 
     resetForScope: () => {
+      useBuddyStore.getState().reset();
       scopeEpoch += 1;
       shareGen += 1;
       if (pendingTimer) clearTimeout(pendingTimer);

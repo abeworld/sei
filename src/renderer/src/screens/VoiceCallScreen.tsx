@@ -27,6 +27,7 @@ import { resolvedScheme } from '../lib/theme';
 import { useDataStore } from '../lib/stores/useDataStore';
 import { useVoiceStore } from '../lib/stores/useVoiceStore';
 import { useBackseatStore } from '../lib/stores/useBackseatStore';
+import { BuddyControls } from '../components/backseat/BuddyControls';
 import { ShareWaiting } from '../components/backseat/ShareWaiting';
 import { useAuthStore } from '../lib/stores/useAuthStore';
 import { useLibraryStateStore } from '../lib/stores/useLibraryStateStore';
@@ -780,6 +781,8 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
           </div>
         </div>
       ) : null}
+
+      <BuddyControls characterId={characterId}/>
 
       {/* Shared mute / deafen / backdrop / hang-up pills (also used, smaller and
           without the backdrop toggle, by GameSurface's in-game call cluster). */}

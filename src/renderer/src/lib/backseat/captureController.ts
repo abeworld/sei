@@ -20,6 +20,8 @@
  */
 
 import { sei } from '../ipcClient';
+import { buddyCommand } from '@shared/buddyPolicy';
+import { useBuddyStore } from '../stores/useBuddyStore';
 import {
   BUFFER_MS,
   CLIP_MS,
@@ -37,6 +39,7 @@ import {
   SWITCH_DWELL_MS,
   shouldRetryOpening,
   type BackseatTickKind,
+  type BackseatDetail,
   type BackseatTickOutcome,
 } from '../../../../shared/backseatIpc';
 import { pushEnv, shareVoiceDuring, SHARE_VOICE_LEAD_MS, type EnvSample } from '../voice/echoGate';
@@ -213,13 +216,14 @@ async function findLoopbackDevice(): Promise<string | null> {
  */
 async function openStream(
   sourceId: string,
+  detailed = false,
 ): Promise<{ stream: MediaStream; audioSource: AudioSource }> {
   const video = {
     mandatory: {
       chromeMediaSource: 'desktop',
       chromeMediaSourceId: sourceId,
-      maxWidth: CAPTURE_W,
-      maxHeight: CAPTURE_H,
+      maxWidth: detailed ? 2560 : CAPTURE_W,
+      maxHeight: detailed ? 1440 : CAPTURE_H,
       maxFrameRate: CAPTURE_FPS,
     },
   } as unknown as MediaTrackConstraints;
@@ -412,7 +416,7 @@ export async function startCapture(
   } = {},
 ): Promise<CaptureHandle> {
   stopCapture();
-  const { stream, audioSource } = await openStream(sourceId);
+  const { stream, audioSource } = await openStream(sourceId, !!useBuddyStore.getState().configs[characterId]?.enabled);
   const videoTrack = stream.getVideoTracks()[0];
   if (!videoTrack) {
     stream.getTracks().forEach((t) => t.stop());
@@ -592,7 +596,7 @@ export async function startCapture(
   // Continuously encoding 720p60 for a whole session is by far the most
   // expensive thing here, and it exists only so a rare save_clip has something
   // to harvest. With clipping off, none of it runs.
-  if (CLIPS_ENABLED) {
+  if (CLIPS_ENABLED && !(useBuddyStore.getState().configs[characterId]?.enabled && !useBuddyStore.getState().configs[characterId]?.clips)) {
     cycle(0);
     cycleTimers.push(window.setInterval(() => cycle(0), CLIP_PERIOD_MS));
     staggerTimer = window.setTimeout(() => {
@@ -638,6 +642,16 @@ export async function startCapture(
   // so a session can be checked for whether the log spacing held, and nothing
   // downstream reads it.
   let seq = 0;
+  const pendingDetails = new Map<string, (d: BackseatDetail | null) => void>();
+  const detail = (): Promise<BackseatDetail | null> => new Promise(resolve => {
+    const requestId = `d${++seq}`;
+    pendingDetails.set(requestId, resolve);
+    worker.postMessage({ type: 'detail', requestId });
+    window.setTimeout(() => { if (pendingDetails.delete(requestId)) resolve(null); }, 1800);
+  });
+  let heldDetail: BackseatDetail | null = null;
+  let detailGeneration = 0;
+  let heldDetailPromise: Promise<BackseatDetail | null> | null = null;
   const pendingGrids = new Map<string, (g: Grid | null) => void>();
   const composite = (): Promise<Grid | null> => {
     const requestId = `g${++seq}`;
@@ -672,6 +686,9 @@ export async function startCapture(
   let stopped = false;
   /** Grid latched when the player began speaking or typing. */
   let held: Grid | null = null;
+  const offBuddyProfile=useBuddyStore.subscribe((next,prev)=>{
+    if(next.configs[characterId]?.selectedProfileId!==prev.configs[characterId]?.selectedProfileId){held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;}
+  });
   /** Single-flight guard so a burst of keystrokes composites once, not once
    *  per character — the "avoid overloading" case. */
   let arming = false;
@@ -681,6 +698,7 @@ export async function startCapture(
     grid: Grid,
     extra: {
       text?: string;
+      detail?: { referent?: BackseatDetail; current?: BackseatDetail };
       joltReason?: 'gain' | 'color' | 'switch';
       sinceSwitchS?: number;
       transcript?: string;
@@ -724,6 +742,7 @@ export async function startCapture(
   };
 
   worker.onmessage = (e: MessageEvent): void => {
+    if (e.data.type === 'detail') { const resolve = pendingDetails.get(e.data.requestId); pendingDetails.delete(e.data.requestId); resolve?.(e.data.detail); return; }
     const msg = e.data as
       | { type: 'thumb'; at: number; thumb: Uint8ClampedArray }
       | { type: 'grid'; requestId: string; grid: Grid | null }
@@ -944,6 +963,10 @@ export async function startCapture(
           }
         }
       });
+      heldDetail = null; ++detailGeneration; heldDetailPromise=null;
+      for (const resolve of pendingDetails.values()) resolve(null);
+      pendingDetails.clear();
+      offBuddyProfile();
       worker.postMessage({ type: 'stop' });
       // Give the worker a beat to close its bitmaps before the thread dies.
       window.setTimeout(() => worker.terminate(), 250);
@@ -952,6 +975,7 @@ export async function startCapture(
     },
     setPaused: (p: boolean) => {
       paused = p;
+      heldDetail = null; ++detailGeneration; heldDetailPromise=null;
       // A grid latched before the pause describes a moment the player has since
       // stepped away from; dropping it means unpausing starts clean. Same for a
       // pending switch: whatever changed is old news by the time they unpause.
@@ -966,6 +990,11 @@ export async function startCapture(
       // Already holding something recent enough to still be about this moment.
       if (held && Date.now() - held.capturedAt < USER_GRID_MAX_AGE_MS) return;
       arming = true;
+      if (useBuddyStore.getState().configs[characterId]?.enabled) {
+        const generation=++detailGeneration;
+        heldDetailPromise=detail();
+        void heldDetailPromise.then(d=>{if(generation===detailGeneration&&!stopped&&!paused)heldDetail=d;});
+      }
       void (async () => {
         try {
           const grid = await composite();
@@ -977,17 +1006,37 @@ export async function startCapture(
     },
     sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }) => {
       if (stopped) return;
+      const sendProfile=useBuddyStore.getState().configs[characterId]?.selectedProfileId;
+      const sendValid=()=>!stopped&&useBuddyStore.getState().configs[characterId]?.selectedProfileId===sendProfile;
+      const buddyCfg=useBuddyStore.getState().configs[characterId];
+      const command=buddyCfg?.enabled?buddyCommand(text):null;
+      if(command==='focus'||command==='chat') await useBuddyStore.getState().focus(characterId,command==='focus');
       // The latch is best-effort. If it never armed (the player pasted a whole
       // message, or typed faster than one composite), or it armed so long ago
       // that it no longer shows what they mean, compose one now.
+      const pendingDetail=heldDetailPromise;
+      heldDetailPromise=null;
+      if(pendingDetail) heldDetail=await pendingDetail;
+      ++detailGeneration;
       let grid = held;
       held = null;
       if (!grid || Date.now() - grid.capturedAt > USER_GRID_MAX_AGE_MS) {
         grid = await composite();
       }
-      if (!grid) return;
+      if (!sendValid())return;
+      if (!grid) {
+        heldDetail=null;
+        await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],captureUnavailable:true});
+        return;
+      }
       // What the game said around the moment they reacted to — the flush
       // window reaches back far enough to cover a held grid's span.
+      const visual = useBuddyStore.getState().configs[characterId]?.enabled && /\b(inspect|look at|show|screen|this item|this one|what is this|what's this|read|label|tooltip|quest|inventory|map)\b/i.test(text);
+      const referent = heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
+      heldDetail = null;
+      const current = visual ? await detail() : null;
+      if (stopped) return;
+      const detailViews = visual ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       const transcript = await tickTranscript();
       // 260925 act: after the flush above, the screen transcript covers the
       // utterance, so main can tell a "yes" said over the shared window's own
@@ -1006,7 +1055,8 @@ export async function startCapture(
             ),
           }
         : undefined;
-      await sendTick('user', grid, { text, transcript, ...(micInfo ? { mic: micInfo } : {}) });
+      if(!sendValid())return;
+      await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(micInfo ? { mic: micInfo } : {}) });
     },
     noteSpoke: () => {
       lastSpokeLocalAt = Date.now();

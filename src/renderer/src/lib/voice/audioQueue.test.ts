@@ -462,3 +462,33 @@ describe('audioQueue playhead stale check (261010)', () => {
     expect(said(onSpeak)).toEqual(['fresh line.']);
   });
 });
+
+
+describe('Buddy delivery lifecycle',()=>{
+ it('acknowledges start only when audible and completion only at audio end',()=>{
+  const q=createAudioQueue(vi.fn()),onStarted=vi.fn(),onDone=vi.fn();
+  const h=q.enqueueStream('buddy','question',1,{blob:true,onStarted,onDone});
+  h.push(new ArrayBuffer(8));h.end();
+  const el=FakeAudio.instances.at(-1)!;
+  expect(onStarted).not.toHaveBeenCalled();el.dispatch('playing');expect(onStarted).toHaveBeenCalledOnce();
+  expect(onDone).not.toHaveBeenCalled();el.dispatch('ended');expect(onDone).toHaveBeenCalledWith(true);
+ });
+ it('revalidates a waiting blob after synthesis completes',()=>{
+  let invalid=false;const onStarted=vi.fn(),onDone=vi.fn();
+  const q=createAudioQueue(vi.fn());
+  const h=q.enqueueStream('buddy','old question',1,{blob:true,onStarted,onDone,stale:()=>invalid});
+  invalid=true;h.push(new ArrayBuffer(8));h.end();
+  expect(onStarted).not.toHaveBeenCalled();expect(onDone).toHaveBeenCalledWith(false);
+ });
+});
+
+it('focus cancellation drops only invalid unsolicited audio and preserves a direct answer',()=>{
+ let focused=false;const automaticDone=vi.fn(),directDone=vi.fn();const q=createAudioQueue(vi.fn());
+ const automatic=q.enqueueStream('buddy','automatic',1,{blob:true,stale:()=>focused,onDone:automaticDone});
+ const direct=q.enqueueStream('buddy','direct answer',1,{blob:true,stale:()=>false,onDone:directDone});
+ focused=true;q.discardInvalid();
+ expect(automaticDone).toHaveBeenCalledWith(false);expect(directDone).not.toHaveBeenCalled();
+ automatic.push(new ArrayBuffer(8));automatic.end();
+ direct.push(new ArrayBuffer(8));direct.end();FakeAudio.instances.at(-1)!.dispatch('ended');
+ expect(directDone).toHaveBeenCalledWith(true);
+});

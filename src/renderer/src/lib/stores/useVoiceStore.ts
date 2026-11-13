@@ -1,3 +1,4 @@
+import { useBuddyStore, buddyInputOpen } from './useBuddyStore';
 /**
  * useVoiceStore (260705, multi-companion 260706) — the live voice-call session.
  *
@@ -715,10 +716,16 @@ function ttsNoticeText(push: VoiceTtsNoticePush): string {
 }
 
 export const useVoiceStore = create<VoiceState>((set, get) => {
+  useBuddyStore.subscribe((s,prev)=>{
+    const cid=get().callCharacterId;
+    const c=cid?s.configs[cid]:null, old=cid?prev.configs[cid]:null;
+    dictation?.setMuted(useUiStore.getState().callMuted||!buddyInputOpen(cid), prev.pttHeld&&!s.pttHeld);
+    if(c?.enabled&&((c.focus&&!old?.focus)||c.selectedProfileId!==old?.selectedProfileId)) queue?.discardInvalid();
+  });
   // Forward the shared mute/deafen toggles into the live pipeline.
   unsubUiMirror = useUiStore.subscribe((s, prev) => {
     if (s.callMuted !== prev.callMuted) {
-      dictation?.setMuted(s.callMuted);
+      dictation?.setMuted(s.callMuted || !buddyInputOpen(get().callCharacterId));
       if (get().participants.length) playMuteClick(s.callMuted);
     }
     if (s.callDeafened !== prev.callDeafened) {
@@ -788,7 +795,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
    * the line inside its own reply (previous sibling / whether one follows),
    * which is what main conditions the clip's opening and closing contour on
    * (see ttsContextFor). */
-  function speakCompanionLine(characterId: string, text: string, ctx: SpokenLineContext = {}): void {
+  function speakCompanionLine(characterId: string, text: string, ctx: SpokenLineContext = {}, buddyValidated = false): void {
+    if(ctx.buddy&&!buddyValidated){
+      const expectedCapture=backseatCapture(), expectedProfile=useBuddyStore.getState().configs[characterId]?.selectedProfileId, expectedCall=session;
+      void sei.buddyDiagnostics(characterId).then(d=>{
+        if(d.sessionId!==ctx.buddy!.sessionId||session!==expectedCall||backseatCapture()!==expectedCapture||useBuddyStore.getState().configs[characterId]?.selectedProfileId!==expectedProfile){void sei.buddyDelivery(characterId,ctx.buddy!.turnId,'discarded');return;}
+        speakCompanionLine(characterId,text,ctx,true);
+      }).catch(()=>{void sei.buddyDelivery(characterId,ctx.buddy!.turnId,'discarded');});
+      return;
+    }
     const mySession = session;
     if (replyClockAt !== null) {
       console.log(
@@ -876,13 +891,19 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // whether THIS line (a "want me to ...?" control offer) played to its end,
     // and the offer only becomes answerable once it did.
     // `ambientCapturedAt` (261010) is the staleness gate's input, never sent.
-    const { turn, confirmId, ambientCapturedAt, ...ttsCtx } = ctx;
+    const { turn, confirmId, ambientCapturedAt, buddy, ...ttsCtx } = ctx;
     const stale = ambientCapturedAt !== undefined ? staleGate(text, ambientCapturedAt) : undefined;
-    const onDone = confirmId
-      ? (completed: boolean): void => {
-          void sei.backseatLineHeard?.({ characterId, confirmId, completed }).catch(() => {});
-        }
-      : undefined;
+    let buddyStarted=false;
+    const reportBuddy=(state:'started'|'completed'|'interrupted'|'discarded')=>{if(buddy)void sei.buddyDelivery(characterId,buddy.turnId,state).catch(()=>{});};
+    const onStarted=()=>{buddyStarted=true;reportBuddy('started');};
+    const buddyCapture=backseatCapture(), buddyProfile=useBuddyStore.getState().configs[characterId]?.selectedProfileId;
+    const buddyBlocked=()=>{if(buddy&&(backseatCapture()!==buddyCapture||useBuddyStore.getState().configs[characterId]?.selectedProfileId!==buddyProfile||!get().participants.includes(characterId)))return true;const c=useBuddyStore.getState().configs[characterId];return !!buddy?.unsolicited&&(!c?.enabled||c.focus||c.sociability==='quiet'||get().userSpeaking);};
+    const dropAtPlayhead=()=>buddyBlocked()||!!stale?.('playhead');
+    if(buddyBlocked()){reportBuddy('discarded');settleTts();return;}
+    const onDone=(completed:boolean):void=>{
+      if(confirmId)void sei.backseatLineHeard?.({characterId,confirmId,completed}).catch(()=>{});
+      reportBuddy(completed?'completed':buddyStarted?'interrupted':'discarded');
+    };
     if (!queue) onDone?.(false);
     // Already stale on arrival (it sat behind a slow turn): never synthesized.
     if (stale?.('arrival')) {
@@ -894,8 +915,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     if (canStream && worthStreaming && queue) {
       const handle = queue.enqueueStream(characterId, text, pitchRateOf(characterId), {
         turn,
-        onDone,
-        ...(stale ? { stale: () => stale('playhead') } : {}),
+        onDone, onStarted,
+        stale: dropAtPlayhead,
       });
       void sei
         .voiceTtsStream({ characterId, text, ...ttsCtx })
@@ -931,8 +952,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const slot = queue?.enqueueStream(characterId, text, pitchRateOf(characterId), {
       blob: true,
       turn,
-      onDone,
-      ...(stale ? { stale: () => stale('playhead') } : {}),
+      onDone, onStarted,
+      stale: dropAtPlayhead,
     });
     void sei
       .voiceTts({ characterId, text, ...ttsCtx })
@@ -1831,6 +1852,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // back to English rather than blocking the dial.
       // 260725: the same read feeds the STT policy (sttPolicy.ts) — whether the
       // local Whisper worker boots at all, and whether cloud Scribe is wired.
+      await useBuddyStore.getState().load(characterId);
       const callCfg = await sei.getConfig().catch(() => null);
       if (session !== mySession) return;
       const chatLanguage = callCfg?.chat_language ?? 'en';
@@ -2060,7 +2082,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         dictation = null;
         return;
       }
-      dictation.setMuted(useUiStore.getState().callMuted);
+      dictation.setMuted(useUiStore.getState().callMuted || !buddyInputOpen(get().callCharacterId));
 
       // Stay OUTGOING (ringing, no stopwatch) until the min ring has elapsed AND
       // the companion's first line is buffered and ready to play — so "connected"
