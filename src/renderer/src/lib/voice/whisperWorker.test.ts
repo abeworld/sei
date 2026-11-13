@@ -38,3 +38,21 @@ describe('Whisper worker model/init protocol', () => {
     expect(h.asr.mock.calls[0][1]).toEqual({ language: 'fr', task: 'transcribe' });
   });
 });
+
+describe('Whisper overload handling',()=>{
+ it('bounds actual worker inference to one active and one latest waiting clip',async()=>{
+  worker.onmessage?.({data:{type:'init',language:'en',quality:'accurate'}});await flush();
+  let release!:(value:{text:string})=>void;
+  h.asr.mockImplementationOnce(()=>new Promise(r=>{release=r;}));
+  for(const id of [1,2,3])worker.onmessage?.({data:{type:'transcribe',id,audio:new Float32Array(16000)}});
+  expect(h.asr).toHaveBeenCalledTimes(1);
+  expect(worker.postMessage).toHaveBeenCalledWith({type:'transcript',id:2,text:'',reason:'superseded'});
+  release({text:'first'});await flush();await flush();expect(h.asr).toHaveBeenCalledTimes(2);
+  expect(worker.postMessage).toHaveBeenCalledWith({type:'transcript',id:3,text:'Which weapon is equipped?'});
+ });
+ it('rejects oversized audio instead of retaining arbitrary buffers',async()=>{
+  worker.onmessage?.({data:{type:'init'}});await flush();
+  worker.onmessage?.({data:{type:'transcribe',id:99,audio:new Float32Array(16000*31)}});await flush();
+  expect(h.asr).not.toHaveBeenCalled();expect(worker.postMessage).toHaveBeenCalledWith({type:'transcript',id:99,text:'',reason:'oversized'});
+ });
+});

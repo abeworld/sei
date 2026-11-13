@@ -25,6 +25,7 @@
 
 import { pipeline, env } from '@huggingface/transformers';
 
+import { boundedTranscriber } from './boundedTranscriber';
 import { whisperModel } from './whisperModel';
 
 // Multi-threaded WASM when SharedArrayBuffer is available (main enables the
@@ -173,6 +174,16 @@ function cleanTranscript(raw: string): string {
   return NOISE_TRANSCRIPTS.has(norm) || NOISE_TRANSCRIPTS.has(bare) ? '' : text;
 }
 
+const jobs = boundedTranscriber<Float32Array>({
+  run: async audio => {
+    if (!asr) return '';
+    const out = await asr(audio, asrOptions);
+    return cleanTranscript(Array.isArray(out) ? out.map(o => o.text).join(' ') : out.text ?? '');
+  },
+  completed: (id, text) => self.postMessage({type:'transcript', id, text}),
+  dropped: (id, reason) => self.postMessage({type:'transcript', id, text:'', reason}),
+});
+
 self.onmessage = (e: MessageEvent) => {
   const msg = e.data as {
     type: string;
@@ -196,11 +207,10 @@ self.onmessage = (e: MessageEvent) => {
       self.postMessage({ type: 'transcript', id, text: '' });
       return;
     }
-    void asr(msg.audio, asrOptions)
-      .then((out) => {
-        const text = Array.isArray(out) ? out.map((o) => o.text).join(' ') : out.text;
-        self.postMessage({ type: 'transcript', id, text: cleanTranscript(text ?? '') });
-      })
-      .catch(() => self.postMessage({ type: 'transcript', id, text: '' }));
+    if (msg.audio.length > 16_000 * 30) {
+      self.postMessage({type:'transcript', id, text:'', reason:'oversized'});
+      return;
+    }
+    jobs.submit(id, msg.audio);
   }
 };

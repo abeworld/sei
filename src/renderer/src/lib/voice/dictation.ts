@@ -606,6 +606,7 @@ export async function createDictation(opts: {
   /** `span` (260925): wall-clock bounds of the utterance's audio, when known. */
   onUtterance: (text: string, span?: { t0: number; t1: number }) => void;
   onStatus: (status: DictationStatus, detail?: string) => void;
+  onLocalOverload?: () => void;
   /** CONFIRMED barge-in: a word was transcribed from speech that opened during
    * hold. The owner should stop companion playback — which releases the hold —
    * and this same utterance then flows through onUtterance as usual. */
@@ -752,7 +753,7 @@ export async function createDictation(opts: {
         fail('WorkerLoadError', 'speech recognition worker failed to load');
       };
       w.onmessage = (e: MessageEvent) => {
-        const msg = e.data as { type: string; id?: number; text?: string; message?: string; pct?: number };
+        const msg = e.data as { type: string; id?: number; text?: string; message?: string; pct?: number; reason?: string };
         if (msg.type === 'ready') {
           settled = true;
           clearTimeout(watchdog);
@@ -764,6 +765,7 @@ export async function createDictation(opts: {
           // moving percentage instead of looking hung for ~40MB.
           opts.onStatus('loading-model', `${Math.min(99, msg.pct)}`);
         } else if (msg.type === 'transcript' && typeof msg.id === 'number') {
+          if (msg.reason === 'superseded' || msg.reason === 'expired' || msg.reason === 'oversized') opts.onLocalOverload?.();
           localWaiters.get(msg.id)?.(msg.text ?? '');
           localWaiters.delete(msg.id);
         }
