@@ -155,6 +155,16 @@ describe('integrated Buddy persistence and cancellation', () => {
   await tick('user','what should I do next');
   expect(h.requests[1]).not.toContain('previous trivia question');
  });
+ it('a focus toggle preserves an already requested answer and its delivery record',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  let release!:()=>void;const promise=new Promise<void>(r=>{release=r;});h.modelGate={promise,release};
+  const requested=tick('user','explain this item');await flush();
+  await buddyFocus(CH,true);release();await requested;
+  expect(h.said).toHaveLength(1);
+  await buddyFocus(CH,false);
+  await buddyDelivery(CH,h.speech[0].id,'completed');
+  expect(h.appended.filter(x=>x.startsWith('companion:'))).toHaveLength(1);
+ });
  it('direct questions bypass focus without admitting automatic work',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');await tick('user','hello');
   await buddyDelivery(CH,h.speech[0].id,'completed');
