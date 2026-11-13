@@ -297,6 +297,7 @@ export async function compactKnowledge(characterId: string, options: { signal?: 
     if (!text) throw new Error('Compaction produced no text.');
     if (res.stopReason === 'max_tokens') throw new Error('Compaction was truncated; originals were preserved.');
     const content = normalizeContent(text);
+    if (!content) throw new Error('Compaction produced no usable text.');
     return withLock(characterId, async () => {
       check();
       if (fingerprint(await snapshotKnowledge(characterId)) !== fingerprint(snapshot)) {
