@@ -297,6 +297,7 @@ export function createAudioQueue(
     text?: string,
     onDone: ((completed: boolean) => void) | null = null,
     onStarted?: (() => void) | null,
+    stale?: (() => boolean) | null,
   ): void {
     // Local TTS (260816) delivers WAV bytes instead of mp3. Sniff the RIFF
     // header: a WAV clip is typed honestly and carries its exact length in its
@@ -337,6 +338,7 @@ export function createAudioQueue(
     };
     el.addEventListener('ended', ended, { once: true });
     el.addEventListener('error', done, { once: true });
+    el.addEventListener('playing', () => { if (stale?.()) done(); }, { once: true });
     markAudibleOnPlay(el, characterId, text, onStarted);
     onSpeakingChange(true, characterId, text);
     beginClip(el, done);
@@ -378,7 +380,7 @@ export function createAudioQueue(
           all.set(new Uint8Array(c), off);
           off += c.byteLength;
         }
-        playBuffer(all.buffer, item.characterId, item.rate, item.text, item.onDone, item.onStarted);
+        playBuffer(all.buffer, item.characterId, item.rate, item.text, item.onDone, item.onStarted, item.stale);
       };
       if (item.ended || item.failed) playCollected();
       else {
@@ -499,6 +501,7 @@ export function createAudioQueue(
     };
     el.addEventListener('ended', ended, { once: true });
     el.addEventListener('error', done, { once: true });
+    el.addEventListener('playing', () => { if (item.stale?.()) done(); }, { once: true });
     markAudibleOnPlay(el, item.characterId, item.text, item.onStarted);
     onSpeakingChange(true, item.characterId, item.text);
     beginClip(el, done);
