@@ -11,6 +11,7 @@ try {
  await win.waitForLoadState('domcontentloaded');
  console.log('ISOLATION',await app.evaluate(({app})=>({name:app.getName(),data:app.getPath('userData'),packaged:app.isPackaged})));
  console.log('RENDERER', {loaded: await win.locator('body').isVisible(), preload: await win.evaluate(()=>typeof window.sei?.buddyGet === 'function')});
- console.log('CONFIG', await win.evaluate(async()=>{const c=await window.sei.buddyGet('smoke'); return {enabled:c.enabled,sociability:c.sociability,advice:c.advice,clips:c.clips};}));
+ console.log('CONFIG', await win.evaluate(async()=>{const c=await window.sei.buddyGet('00000000-0000-4000-8000-000000000001'); return {enabled:c.enabled,sociability:c.sociability,advice:c.advice,clips:c.clips};}));
  if(process.argv.includes('--evidence')) await win.screenshot({path:'C:/Temp/buddy-v1-smoke.png'});
 } finally {await app.close();}
+

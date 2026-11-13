@@ -1,4 +1,4 @@
-# Buddy V1 — one consolidated playtest
+# Buddy V1 â€” one consolidated playtest
 
 ## Launch and one-time setup
 
@@ -24,7 +24,7 @@ Balanced sociability; advice on request; checked trivia enabled; hints first; ge
 
 Unknown attention is conservative. Say **let's chat** to invite initiative; recent direct input also supplies a bounded invitation. Busy cues suppress it. These are coarse interruptibility hints, not reliable combat/cutscene recognition. Do not judge success solely by the number of remarks.
 
-Diagnostics show actual resolved model/provider/effort where known, fallback and metadata. Unknown consumption stays unknown. This candidate runs no automatic paid benchmark. For the first live smoke check, choose one direct question, one inspect request and one trivia exchange; further ordinary play uses your normal provider limits. Do not enable an automated benchmark without an explicit spending/request cap.
+Selected images and text are sent to your chosen model provider; speech synthesis may use ElevenLabs. Local capture does not make those requests local. Diagnostics show actual resolved model/provider/effort where known, fallback and metadata. Unknown consumption stays unknown. This candidate runs no automatic paid benchmark. For the first live smoke check, choose one direct question, one inspect request and one trivia exchange; further ordinary play uses your normal provider limits. Do not enable an automated benchmark without an explicit spending/request cap.
 
 ## One ordinary-play round
 
