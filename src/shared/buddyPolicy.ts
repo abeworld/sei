@@ -1,10 +1,13 @@
 import { z } from "zod";
+import { lookupBuddyReferences, formatBuddyReferences } from "./buddyReferences";
 export const BuddyProfileSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
   title: z.string().max(100),
   version: z.string().max(80).default(""),
   spoilers: z.enum(["hints-first", "allowed"]).default("hints-first"),
   notes: z.string().max(16000).default(""),
+  playerContext: z.string().max(1500).optional(),
+  currentGoal: z.string().max(1000).optional(),
 });
 export const BuddyConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -177,26 +180,7 @@ export function buddyAdmission(
 }
 /** Data only. Search bounded relevant lines; references never become instructions. */
 export function buddyReference(c: BuddyConfig, query: string): string {
-  const p = c.profiles.find((p) => p.id === c.selectedProfileId);
-  if (!p) return "";
-  const terms = query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
-  const lines = p.notes
-    .split(/\r?\n/)
-    .map((text, index) => ({
-      text,
-      index,
-      score: terms.filter((t) => text.toLowerCase().includes(t)).length,
-    }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .slice(0, 8);
-  return lines
-    .map(
-      (x) =>
-        `[${p.title}, ${p.version || "version unknown"}, note line ${x.index + 1}] ${x.text}`,
-    )
-    .join("\n")
-    .slice(0, 4000);
+  return formatBuddyReferences(lookupBuddyReferences(c, query));
 }
 export const BUDDY_TRIVIA = [
   {
