@@ -15,11 +15,13 @@
  * uploaded file's name never becomes a path component. All writes are
  * serialized per character through an in-process chain lock.
  */
-import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { paths } from '../paths';
+import { beginSessionStart, accountSwitchingError } from '../profile/scopeBarrier';
 import { CHAT_MODEL } from '../chat/sdk';
 import { buildLlmProvider } from '../llm';
 import { capKnowledgeText, sanitizeKnowledgeText, KNOWLEDGE_ENTRY_MAX_BYTES } from './extractText';
@@ -59,17 +61,21 @@ const ManifestSchema = z.object({
 });
 type Manifest = z.infer<typeof ManifestSchema>;
 
-const manifestPath = (characterId: string): string => path.join(paths.knowledgeDir(characterId), 'index.json');
+const operationDir = new AsyncLocalStorage<string>();
+const knowledgeDir = (characterId: string): string => operationDir.getStore() ?? paths.knowledgeDir(characterId);
+const manifestPath = (characterId: string): string => path.join(knowledgeDir(characterId), 'index.json');
 const entryPath = (characterId: string, entryId: string): string =>
-  path.join(paths.knowledgeDir(characterId), `${entryId}.md`);
+  path.join(knowledgeDir(characterId), `${entryId}.md`);
 
 /* Per-character write serialization (chain lock). */
 const locks = new Map<string, Promise<unknown>>();
 function withLock<T>(characterId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(characterId) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
+  const dir = knowledgeDir(characterId);
+  const prev = locks.get(dir) ?? Promise.resolve();
+  const run = () => operationDir.run(dir, fn);
+  const next = prev.then(run, run);
   locks.set(
-    characterId,
+    dir,
     next.catch(() => undefined),
   );
   return next;
@@ -85,11 +91,13 @@ async function readManifest(characterId: string): Promise<Manifest> {
 }
 
 async function writeManifest(characterId: string, manifest: Manifest): Promise<void> {
-  const dir = paths.knowledgeDir(characterId);
+  const dir = knowledgeDir(characterId);
   await mkdir(dir, { recursive: true });
   const tmp = path.join(dir, `index.json.tmp-${crypto.randomUUID()}`);
-  await writeFile(tmp, JSON.stringify(manifest, null, 2), 'utf8');
-  await rename(tmp, manifestPath(characterId));
+  try {
+    await writeFile(tmp, JSON.stringify(manifest, null, 2), 'utf8');
+    await rename(tmp, manifestPath(characterId));
+  } finally { await unlink(tmp).catch(() => undefined); }
 }
 
 function normalizeTitle(title: string): string {
@@ -143,7 +151,7 @@ export async function addKnowledgeEntry(
       added: new Date().toISOString(),
       source: input.source ?? 'text',
     };
-    await mkdir(paths.knowledgeDir(characterId), { recursive: true });
+    await mkdir(knowledgeDir(characterId), { recursive: true });
     await writeFile(entryPath(characterId, meta.id), content, 'utf8');
     manifest.entries.push(meta);
     await writeManifest(characterId, manifest);
@@ -187,7 +195,7 @@ export async function deleteKnowledgeEntry(characterId: string, entryId: string)
 
 /** Remove the whole knowledge dir (character deletion). */
 export async function deleteKnowledgeForCharacter(characterId: string): Promise<void> {
-  await rm(paths.knowledgeDir(characterId), { recursive: true, force: true }).catch(() => undefined);
+  await withLock(characterId, () => rm(knowledgeDir(characterId), { recursive: true, force: true }));
 }
 
 /**
@@ -231,71 +239,127 @@ const COMPACT_SYSTEM =
  * Runs in main via buildChatSdk(); prefers Sonnet, falls back to the always-
  * allowlisted chat model on a proxy model-rejection (continuity.ts pattern).
  */
-export async function compactKnowledge(characterId: string): Promise<KnowledgeEntryMeta> {
-  const combined = await readKnowledgeForPromptUncapped(characterId, COMPACT_INPUT_MAX_BYTES);
-  if (!combined) throw new Error('No knowledge to compact.');
-
-  const llm = await buildLlmProvider();
-  const run = (model: string) =>
-    llm.call({
-      model,
-      maxTokens: COMPACT_MAX_TOKENS,
-      system: COMPACT_SYSTEM,
-      messages: [{ role: 'user', content: `Knowledge files to compact:\n\n${combined}` }],
-      timeoutMs: COMPACT_TIMEOUT_MS,
-    });
-  let res: Awaited<ReturnType<typeof run>>;
+/** A stable snapshot includes actual file contents, not only manifest metadata. */
+type KnowledgeSnapshot = { manifest: Manifest; entries: Array<{ id: string; content: string }> };
+async function snapshotKnowledge(characterId: string): Promise<KnowledgeSnapshot> {
+  const manifest = await readManifest(characterId);
+  const entries = await Promise.all(manifest.entries.map(async (meta) => ({
+    id: meta.id, content: await readFile(entryPath(characterId, meta.id), 'utf8'),
+  })));
+  return { manifest, entries };
+}
+function fingerprint(snapshot: KnowledgeSnapshot): string {
+  return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+async function atomicJson(file: string, value: unknown): Promise<void> {
+  const tmp = `${file}.tmp-${crypto.randomUUID()}`;
   try {
-    res = await run(COMPACT_MODEL);
-  } catch (err) {
-    const msg = String((err as Error)?.message ?? err);
-    const modelRejected = /invalid_model|model/i.test(msg) && /\b400\b|not_found|invalid/i.test(msg);
-    if (modelRejected) {
-      console.warn(`[sei/knowledge] compact model ${COMPACT_MODEL} rejected (${msg}); using ${CHAT_MODEL}`);
-      res = await run(CHAT_MODEL);
-    } else {
-      throw err;
-    }
-  }
-  const text = res.content
-    .map((b) => (b.type === 'text' ? (b as unknown as { text: string }).text : ''))
-    .join('')
-    .trim();
-  if (!text) throw new Error('Compaction produced no text.');
-  const content = capKnowledgeText(sanitizeKnowledgeText(text), KNOWLEDGE_COMPACT_TARGET_BYTES * 2);
+    await writeFile(tmp, JSON.stringify(value), 'utf8');
+    await rename(tmp, file);
+  } finally { await unlink(tmp).catch(() => undefined); }
+}
+export const KNOWLEDGE_COMPACTION_CONFLICT = 'KNOWLEDGE_COMPACTION_CONFLICT';
 
-  return withLock(characterId, async () => {
-    const manifest = await readManifest(characterId);
-    const oldIds = manifest.entries.map((e) => e.id);
-    const meta: KnowledgeEntryMeta = {
-      id: crypto.randomUUID(),
-      title: 'Compacted knowledge',
-      bytes: Buffer.byteLength(content, 'utf8'),
-      added: new Date().toISOString(),
-      source: 'compacted',
-    };
-    await mkdir(paths.knowledgeDir(characterId), { recursive: true });
-    await writeFile(entryPath(characterId, meta.id), content, 'utf8');
-    await writeManifest(characterId, { version: 1, entries: [meta] });
-    for (const id of oldIds) await unlink(entryPath(characterId, id)).catch(() => undefined);
-    return meta;
+export async function compactKnowledge(characterId: string, options: { signal?: AbortSignal } = {}): Promise<KnowledgeEntryMeta> {
+  const scope = beginSessionStart();
+  const dir = paths.knowledgeDir(characterId);
+  const check = () => {
+    options.signal?.throwIfAborted();
+    if (!scope.stillValid()) throw accountSwitchingError();
+  };
+  return operationDir.run(dir, async () => {
+    check();
+    const snapshot = await withLock(characterId, () => snapshotKnowledge(characterId));
+    const combined = snapshot.manifest.entries.map((meta) =>
+      `### ${meta.title}\n${snapshot.entries.find((e) => e.id === meta.id)!.content.trim()}`).join('\n\n');
+    if (!combined) throw new Error('No knowledge to compact.');
+    // Never silently compact only a truncated subset and then remove all originals.
+    if (Buffer.byteLength(combined, 'utf8') > COMPACT_INPUT_MAX_BYTES) {
+      throw new Error('Knowledge is too large to compact safely. Remove or split entries first.');
+    }
+    check();
+    const llm = await buildLlmProvider();
+    const run = (model: string) => llm.call({
+      model, maxTokens: COMPACT_MAX_TOKENS, system: COMPACT_SYSTEM,
+      messages: [{ role: 'user', content: `Knowledge files to compact:\n\n${combined}` }],
+      timeoutMs: COMPACT_TIMEOUT_MS, signal: options.signal,
+    });
+    let res: Awaited<ReturnType<typeof run>>;
+    try { res = await run(COMPACT_MODEL); }
+    catch (err) {
+      check();
+      const msg = String((err as Error)?.message ?? err);
+      if (/invalid_model|model/i.test(msg) && /\b400\b|not_found|invalid/i.test(msg)) res = await run(CHAT_MODEL);
+      else throw err;
+    }
+    check();
+    const text = res.content.map((b) => b.type === 'text' ? String((b as { text: string }).text) : '').join('').trim();
+    if (!text) throw new Error('Compaction produced no text.');
+    if (res.stopReason === 'max_tokens') throw new Error('Compaction was truncated; originals were preserved.');
+    const content = normalizeContent(text);
+    return withLock(characterId, async () => {
+      check();
+      if (fingerprint(await snapshotKnowledge(characterId)) !== fingerprint(snapshot)) {
+        throw new Error(`${KNOWLEDGE_COMPACTION_CONFLICT}: knowledge changed; retry explicitly.`);
+      }
+      const meta: KnowledgeEntryMeta = {
+        id: crypto.randomUUID(), title: 'Compacted knowledge', bytes: Buffer.byteLength(content, 'utf8'),
+        added: new Date().toISOString(), source: 'compacted',
+      };
+      const backupFile = path.join(dir, `compaction-backup-${meta.id}.json`);
+      let committed = false;
+      try {
+        await atomicJson(backupFile, { snapshot, compactedId: meta.id,
+          compactedFingerprint: fingerprint({ manifest: { version: 1, entries: [meta] }, entries: [{ id: meta.id, content }] }) });
+        check();
+        await writeFile(entryPath(characterId, meta.id), content, 'utf8');
+        check();
+        await writeManifest(characterId, { version: 1, entries: [meta] });
+        committed = true;
+      } finally {
+        if (!committed) {
+          await unlink(entryPath(characterId, meta.id)).catch(() => undefined);
+          await unlink(backupFile).catch(() => undefined);
+        }
+      }
+      for (const entry of snapshot.entries) await unlink(entryPath(characterId, entry.id)).catch(() => undefined);
+      // Keep only the backup belonging to the committed manifest. A failed later
+      // attempt never replaces the last successful backup.
+      for (const file of await readdir(dir)) {
+        if (/^compaction-backup-[0-9a-f-]+\.json$/.test(file) && path.join(dir, file) !== backupFile) {
+          await unlink(path.join(dir, file)).catch(() => undefined);
+        }
+      }
+      return meta;
+    });
   });
 }
 
-/** Compact input assembly: same shape as the prompt read, different cap. */
-async function readKnowledgeForPromptUncapped(characterId: string, maxBytes: number): Promise<string> {
-  const manifest = await readManifest(characterId);
-  if (manifest.entries.length === 0) return '';
-  const parts: string[] = [];
-  for (const meta of manifest.entries) {
-    try {
-      const content = await readFile(entryPath(characterId, meta.id), 'utf8');
-      parts.push(`### ${meta.title}\n${content.trim()}`);
-    } catch {
-      /* skip */
+/** Restore the last compaction only while its output is still unedited. */
+export async function restoreKnowledgeCompaction(characterId: string): Promise<void> {
+  const scope = beginSessionStart();
+  return withLock(characterId, async () => {
+    const dir = knowledgeDir(characterId);
+    const manifest = await readManifest(characterId);
+    if (manifest.entries.length !== 1 || manifest.entries[0].source !== 'compacted') throw new Error('No restorable compaction.');
+    const backupFile = path.join(dir, `compaction-backup-${manifest.entries[0].id}.json`);
+    const backup = JSON.parse(await readFile(backupFile, 'utf8')) as {
+      snapshot: KnowledgeSnapshot; compactedId: string; compactedFingerprint: string;
+    };
+    if (manifest.entries.length !== 1 || manifest.entries[0].id !== backup.compactedId) {
+      throw new Error('Knowledge changed after compaction; restore would overwrite newer entries.');
     }
-  }
-  if (parts.length === 0) return '';
-  const text = parts.join('\n\n');
-  return Buffer.byteLength(text, 'utf8') > maxBytes ? capKnowledgeText(text, maxBytes) : text;
+    if (fingerprint(await snapshotKnowledge(characterId)) !== backup.compactedFingerprint) {
+      throw new Error('Knowledge changed after compaction; restore would overwrite newer content.');
+    }
+    ManifestSchema.parse(backup.snapshot.manifest);
+    for (const entry of backup.snapshot.entries) {
+      if (!backup.snapshot.manifest.entries.some((meta) => meta.id === entry.id)) throw new Error('Invalid knowledge backup.');
+      await writeFile(entryPath(characterId, entry.id), entry.content, 'utf8');
+    }
+    if (!scope.stillValid()) throw accountSwitchingError();
+    await writeManifest(characterId, backup.snapshot.manifest);
+    await unlink(entryPath(characterId, backup.compactedId)).catch(() => undefined);
+    await unlink(backupFile).catch(() => undefined);
+  });
 }
