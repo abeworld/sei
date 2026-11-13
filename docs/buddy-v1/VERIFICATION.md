@@ -1,4 +1,4 @@
-# Buddy V1 candidate verification — 13 November 2026
+# Buddy V1 candidate verification â€” 13 November 2026
 
 ## Scope and revision
 
@@ -37,14 +37,14 @@ All rows are implemented. Offline verified means orchestration/policy/storage or
 
 | Cases | Capability | Offline evidence | Owner live validation |
 |---|---|---|---|
-| A01–A04 | Silence, initiative, unanswered-opener and engagement backoff | Pure admission and delivery tests; single arbiter | Natural timing and avoiding excessive silence |
-| A05–A06 | Topic preservation and interruption | Shared context plus engaged-topic focus/resume integration test | Natural continuation quality |
-| A07–A09 | Focus, direct answers and trusted controls | Exact-command tests; held generation/delivery tests; rendered focus control | Spoken-command recognition, audible stop |
-| A10–A11 | Conservative availability and independent advice | Busy/unknown/expiry checks; no stillness=availability rule; controls | Two different game genres/cutscenes |
+| A01â€“A04 | Silence, initiative, unanswered-opener and engagement backoff | Pure admission and delivery tests; single arbiter | Natural timing and avoiding excessive silence |
+| A05â€“A06 | Topic preservation and interruption | Shared context plus engaged-topic focus/resume integration test | Natural continuation quality |
+| A07â€“A09 | Focus, direct answers and trusted controls | Exact-command tests; held generation/delivery tests; rendered focus control | Spoken-command recognition, audible stop |
+| A10â€“A11 | Conservative availability and independent advice | Busy/unknown/expiry checks; no stillness=availability rule; controls | Two different game genres/cutscenes |
 | A12 | Checked trivia, answer keys and non-repetition | Three stable FIDE-sourced items; delivered paraphrase key and discarded-question tests | In-character phrasing and fair paraphrase assessment |
-| A13–A16 | Before-downsample detail, referent/current timestamps, uncertainty and screenless fallback | Bounded worker/controller implementation; source lifecycle tests | Real Windows source resolution, readable labels and source-loss behavior |
-| A17–A20 | Manual profiles, bounded sourced lookup, spoiler preferences and correction context | Profile-scoped lookup tests; UI creation/edit; game-change invalidation | Factual accuracy, spoiler restraint and conversation continuity |
-| A21–A24 | Cancellation through persistence, provider/TTS and playback | Delayed-write and delayed-model integration tests; per-clip queue guards including actual playing event | Real audio interruption and slow synthesis |
+| A13â€“A16 | Before-downsample detail, referent/current timestamps, uncertainty and screenless fallback | Bounded worker/controller implementation; source lifecycle tests | Real Windows source resolution, readable labels and source-loss behavior |
+| A17â€“A20 | Manual profiles, bounded sourced lookup, spoiler preferences and correction context | Profile-scoped lookup tests; UI creation/edit; game-change invalidation | Factual accuracy, spoiler restraint and conversation continuity |
+| A21â€“A24 | Cancellation through persistence, provider/TTS and playback | Delayed-write and delayed-model integration tests; per-clip queue guards including actual playing event | Real audio interruption and slow synthesis |
 | A25 | Compaction conflicts, backups and safe restore | 27 knowledge/extraction tests incl mutations, cancellation, account change and failures | Optional normal UI restore check |
 | A26 | Quotas/retries and unknown consumption | Request caps, retry-zero provider test, quota tests; usage shown unknown | Actual provider/ElevenLabs limits and messages |
 | A27 | Deliberate input while with friends | Input-gate tests, rendered PTT toggle | Global shortcut plus microphone/STT segmentation in game |
@@ -63,3 +63,7 @@ No authenticated model catalog was inspected because credentials were deliberate
 Availability is conservative, not universal game understanding. The initial trivia pack has three chess questions. References are small bounded lexical lookup, not encyclopedic retrieval. PTT is globally toggle-to-talk; Right Alt hold is app-focus-only. The candidate is a private development build requiring this checkout/local runtime, not a redistributable installer. Detailed screenshots, actual STT, voice synthesis, account transitions and game frame-time overhead still require the consolidated live playtest.
 
 No mandatory capability is deliberately deferred to a later release; the remaining acceptance gaps are the explicitly unrun live validations above, plus inherited whole-repository test failures. See PLAYTEST.md for the single owner round and safe rollback.
+
+## Launcher visibility correction
+
+Owner reported a console-only launch. The PowerShell launcher used WindowStyle Hidden; corrected to Normal because Electron is the interactive application. Second-instance activation now explicitly shows the main window. Rebuilt successfully and launched through the actual PowerShell entry point: native desktop observation confirmed the visible onboarding window. Earlier direct-Electron smoke bypassed this launcher and did not establish launcher visibility. Smoke now also asserts that the main renderer window is visible.

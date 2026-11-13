@@ -14,6 +14,6 @@ $buddyElectron = Join-Path $buddyRoot 'node_modules\electron\dist\electron.exe'
 if (-not (Test-Path -LiteralPath $buddyElectron)) { throw 'Electron runtime missing. See docs/buddy-v1/PLAYTEST.md setup.' }
 if (-not (Test-Path -LiteralPath (Join-Path $buddyRoot 'dist\main\index.js'))) { throw 'Build missing: run npm run build using the local Node 22 runtime.' }
 Write-Host 'Launching Buddy V1. Isolated data: %APPDATA%\Buddy V1. Close this app to roll back.'
-$buddyProcess = Start-Process -FilePath $buddyElectron -ArgumentList @('.') -WorkingDirectory $buddyRoot -WindowStyle Hidden -PassThru
+$buddyProcess = Start-Process -FilePath $buddyElectron -ArgumentList @('.') -WorkingDirectory $buddyRoot -WindowStyle Normal -PassThru
 $buddyProcess.WaitForExit()
 exit $buddyProcess.ExitCode
