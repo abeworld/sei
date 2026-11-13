@@ -165,6 +165,12 @@ describe('integrated Buddy persistence and cancellation', () => {
   await buddyDelivery(CH,h.speech[0].id,'completed');
   expect(h.appended.filter(x=>x.startsWith('companion:'))).toHaveLength(1);
  });
+ it('focus and resume commands preserve the engaged topic',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await tick('user','I would love to experience my first adventure again');
+  await tick('user','focus');await tick('user',"Let's chat");
+  expect(h.requests[1]).toContain('Current engaged conversation (preserve across scene changes): I would love to experience my first adventure again');
+ });
  it('direct questions bypass focus without admitting automatic work',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');await tick('user','hello');
   await buddyDelivery(CH,h.speech[0].id,'completed');
