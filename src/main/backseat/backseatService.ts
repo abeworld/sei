@@ -1572,7 +1572,10 @@ async function runTurn(
   const streamed: Anthropic.Messages.ContentBlock[] = [];
   const webSearchOffered = tools.some((t) => t.name === "web_search");
 
+  if(buddy)noteBuddyEvent(buddy.policy,`model:start image=${tick.grid?`age-${Math.max(0,Date.now()-tick.capturedAt)}ms`:'unavailable'}`,Date.now());
+  let firstText=false;
   const first = await llm.call({
+    ...(buddy?{onTextDelta:()=>{if(!firstText){firstText=true;noteBuddyEvent(buddy.policy,'model:first-text',Date.now());}}}:{}),
     // One short line. A cap this low is itself a register control: it is
     // hard to write a paragraph in 100 tokens (backseatMaxTokens; 160 until
     // 261008, when Haiku 5.5 ran 30-47 words a line). 260804: a tick the player
@@ -1610,6 +1613,7 @@ async function runTurn(
       : {}),
   });
   if (ctrl.signal.aborted || s.inflight !== ctrl) return;
+  if (buddy)noteBuddyEvent(buddy.policy,'model:completed',Date.now());
   if (buddy && answeringTrivia) buddy.policy.triviaAwaiting = false;
   // 260929: a game session's lookup (web tools) gets exactly one follow-up.
   const res = await followUpWebLookup({

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { paths } from "../paths";
@@ -23,15 +23,29 @@ export async function readBuddyConfig(id: string): Promise<BuddyConfig> {
     });
   }
 }
+const writes = new Map<string, Promise<void>>();
+
 export async function writeBuddyConfig(
   id: string,
   value: unknown,
 ): Promise<BuddyConfig> {
   const p = configPath(id);
   const c = BuddyConfigSchema.parse(value);
-  await mkdir(path.dirname(p), { recursive: true });
-  const tmp = `${p}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify({ ...c, focus: false }, null, 2), "utf8");
-  await rename(tmp, p);
-  return c;
+  const next = (writes.get(p) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    await mkdir(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify({ ...c, focus: false }, null, 2), "utf8");
+      await rename(tmp, p);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => undefined);
+    }
+  });
+  writes.set(p, next);
+  try {
+    await next;
+    return c;
+  } finally {
+    if (writes.get(p) === next) writes.delete(p);
+  }
 }
