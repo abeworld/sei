@@ -1,0 +1,165 @@
+/**
+ * 261010: a user tick claims the turn BEFORE it awaits the player's chat-row
+ * write. In the 261009 live replay a jolt that landed during that await saw
+ * no turn in flight and started a second, concurrent one (4 of 18 runs): a
+ * paid call the user turn then discarded, or a screen line spoken ahead of
+ * the answer. Everything around the turn is mocked; the tick arbitration is
+ * real, and the chat-row write is held open so the window can be hit.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MIN_SPEAK_GAP_MS, type BackseatTick, type BackseatTickOutcome } from '../../shared/backseatIpc';
+
+const h = vi.hoisted(() => ({
+  calls: [] as string[],
+  said: [] as string[],
+  modelGate: null as null | {promise:Promise<void>;release:()=>void},
+  appendGate: null as null | { promise: Promise<void>; release: () => void },
+  appended: [] as string[],
+  speech: [] as Array<{ text: string; id:string; ambientCapturedAt?: number }>,
+  prewarms: 0,
+  requests: [] as string[],
+  replies: [] as string[],
+}));
+
+vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' } }));
+vi.mock('../analytics', () => ({ capture: () => {}, captureSurfaceError: () => {}, surfaceErrorClass: () => 'x' }));
+vi.mock('./buddyStore', () => ({ readBuddyConfig: async () => ({enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]}), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
+vi.mock('../paths', () => ({ paths: { memoryDir: () => '/nonexistent/sei-test-memory' } }));
+vi.mock('../configStore', () => ({ loadConfig: async () => ({}) }));
+vi.mock('../characterStore', () => ({
+  getCharacter: async () => ({ name: 'Sui', persona: { expanded: 'Sui persona' }, metadata: {} }),
+}));
+vi.mock('../chat/sdk', () => ({ CHAT_TIMEOUT_MS: 1000 }));
+vi.mock('../llm', () => ({
+  activeLlmVision: async () => 'yes',
+  buildLlmProvider: async () => ({
+    kind: 'anthropic',
+    model: 'test',
+    call: async (req: { messages: Array<{ content: Array<{ type: string; text?: string }> }> }) => {
+      const last = req.messages[req.messages.length - 1];
+      const text = last.content.find((b) => b.type === 'text')?.text ?? '';
+      const kind = /saying this/.test(text) ? 'user' : 'screen';
+      h.calls.push(kind);
+      h.requests.push(text);
+      const gate=h.modelGate;h.modelGate=null;if(gate)await gate.promise;
+      return { content: [{ type: 'text', text: h.replies.shift() ?? `${kind} line` }], usage: {}, stopReason: 'end_turn' };
+    },
+  }),
+}));
+vi.mock('../chat/chatPrompts', () => ({
+  buildSystemBlocks: () => [],
+  markMessageCached: () => {},
+  REMEMBER_TOOL: { name: 'remember', description: '', input_schema: { type: 'object', properties: {} } },
+}));
+vi.mock('../chat/chatService', () => ({
+  toMessages: () => [],
+  isSilenceFiller: (t: string) => t.trim() === '(silence)',
+  splitReply: (t: string) => [t],
+}));
+vi.mock('../chat/noteLeak', () => ({ isNoteLeak: () => false, stripThoughtTags: (t: string) => t }));
+vi.mock('../chat/continuity', () => ({ readChatContext: async () => ({ summary: '', history: [] }), foldIfDue: async () => {} }));
+vi.mock('../chat/playSummary', () => ({ playSummaryText: () => '' }));
+vi.mock('../knowledge/knowledgeStore', () => ({ readKnowledgeForPrompt: async () => '' }));
+vi.mock('../../bot/brain/memory/memoryLog.js', () => ({ appendMemory: async () => {}, humanizeMemoryStamps: (t: string) => t }));
+vi.mock('../chat/chatStore', () => ({
+  appendMessage: async (_id: string, m: { role: string; text: string }) => {
+    // Only the player's row is held: that is the await the jolt slipped into.
+    if (m.role === 'user' && h.appendGate) await h.appendGate.promise;
+    h.appended.push(`${m.role}:${m.text}`);
+  },
+}));
+vi.mock('./backseatLog', () => ({
+  createBackseatLog: async () => ({ line: () => {}, close: async () => {} }),
+  NULL_BACKSEAT_LOG: { line: () => {}, close: async () => {} },
+}));
+
+import { buddyDelivery, buddyFocus } from './buddyService';
+import { endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
+
+const CH = 'sui';
+let now = 2_000_000;
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+function tick(kind: BackseatTick['kind'], text?: string): Promise<BackseatTickOutcome> {
+  return handleTick({
+    characterId: CH,
+    kind,
+    grid: 'data:image/jpeg;base64,AAAA',
+    capturedAt: now,
+    frameAges: [0],
+    ...(text ? { text } : {}),
+  });
+}
+
+function hold(): void {
+  let release!: () => void;
+  const promise = new Promise<void>((r) => (release = r));
+  h.appendGate = { promise, release };
+}
+
+describe('integrated Buddy persistence and cancellation', () => {
+ beforeEach(() => {
+  vi.useFakeTimers({toFake:['Date']}); now+=100000;vi.setSystemTime(now);
+  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.appendGate=null;h.modelGate=null;
+  initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
+ });
+ afterEach(async()=>{h.appendGate?.release();await endBackseat(CH);vi.useRealTimers();});
+ it('manual interruption while a user history write is held prevents any late generated answer',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');hold();
+  const pending=tick('user','what is this item');await flush();
+  interruptBackseat(CH);h.appendGate!.release();await pending;
+  expect(h.calls).toHaveLength(0);expect(h.said).toHaveLength(0);
+ });
+ it('end during a held history write prevents any late output',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');hold();
+  const pending=tick('user','what is this item');await flush();
+  await endBackseat(CH);h.appendGate!.release();await pending;
+  expect(h.said).toHaveLength(0);expect(h.calls).toHaveLength(0);
+ });
+ it('generated voice text is not shared history; discarded text never becomes history',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await tick('user','hello');
+  expect(h.said).toHaveLength(1);expect(h.appended.some(x=>x.startsWith('companion:'))).toBe(false);
+  await buddyDelivery(CH,h.speech[0].id,'discarded');
+  expect(h.appended.some(x=>x.startsWith('companion:'))).toBe(false);
+ });
+ it('completed playback records exactly one shared line',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await tick('user','hello');
+  await buddyDelivery(CH,h.speech[0].id,'started');await buddyDelivery(CH,h.speech[0].id,'completed');await buddyDelivery(CH,h.speech[0].id,'completed');
+  expect(h.appended.filter(x=>x.startsWith('companion:'))).toHaveLength(1);
+ });
+ it('a user question supersedes an automatic provider result that resolves late',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  let release!:()=>void;const promise=new Promise<void>(r=>{release=r;});h.modelGate={promise,release};
+  const automatic=tick('start');await flush();
+  await tick('user','answer me first');release();await automatic;
+  expect(h.calls).toHaveLength(2);expect(h.said).toHaveLength(1);
+ });
+ it('keeps the checked answer key after an in-character trivia question completes',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  h.replies.push('How many little squares cover a normal chessboard?');
+  await tick('user','Ask me a trivia question');
+  await buddyDelivery(CH,h.speech[0].id,'completed');
+  await tick('user','sixty four');
+  expect(h.requests[1]).toContain('answer: 64');
+  expect(h.requests[1]).toContain('accepted alternatives');
+  expect(h.requests[1]).toContain('Otherwise answer the actual request');
+ });
+ it('does not treat a discarded trivia question as a shared question',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  h.replies.push('How many little squares cover a normal chessboard?');
+  await tick('user','Ask me a trivia question');
+  await buddyDelivery(CH,h.speech[0].id,'discarded');
+  await tick('user','what should I do next');
+  expect(h.requests[1]).not.toContain('previous trivia question');
+ });
+ it('direct questions bypass focus without admitting automatic work',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await tick('user','hello');
+  await buddyDelivery(CH,h.speech[0].id,'completed');
+  await buddyFocus(CH,true);now+=200000;vi.setSystemTime(now);
+  expect(await tick('idle')).toBe('dropped');
+  await tick('user','answer during focus');expect(h.said).toHaveLength(2);
+ });
+});
