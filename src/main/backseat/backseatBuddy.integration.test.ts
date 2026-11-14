@@ -128,6 +128,16 @@ describe('integrated Buddy persistence and cancellation', () => {
   await tick('user','Ask me a trivia question');
   expect(h.routes[1]).toEqual({});
  });
+ it('uses the current goal/mode for quick help and does not carry them across profiles',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');const cfg=await buddyGet(CH);
+  await buddySet(CH,{...cfg,profiles:[{...cfg.profiles[0],title:'Game',version:'Edition 1',playMode:'solo-leveling',currentGoal:'Finish the zone',notes:'Finish the zone by inspecting the quest log.'}]});
+  await tick('user',"What's next?");expect(h.routes[0]).toMatchObject({reasoning:'deep'});
+  expect(h.requests[0]).toContain('NEXT-STEP HELP');expect(h.requests[0]).toContain('Finish the zone');expect(h.requests[0]).toContain('"playMode":"solo-leveling"');
+  expect(h.requests[0]).toContain('note line 1');
+  expect(h.contents[0].some(b=>b.type==='image')).toBe(true);
+  await buddySet(CH,cfg);await tick('user','Compare these choices.');
+  expect(h.requests[1]).toContain('CHOICE COMPARISON');expect(h.requests[1]).not.toContain('Finish the zone');
+ });
  it('reports model work, queued speech and actual playback separately',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');let release!:()=>void;
   h.modelGate={promise:new Promise<void>(r=>release=r),release:()=>release()};

@@ -9,6 +9,7 @@ export const BuddyProfileSchema = z.object({
   notes: z.string().max(16000).default(""),
   playerContext: z.string().max(1500).optional(),
   currentGoal: z.string().max(1000).optional(),
+  playMode: z.enum(['unspecified','solo-leveling','group-pve','pvp','exploration','mixed']).optional(),
 });
 export const BuddyConfigSchema = z.object({
   enabled: z.boolean().default(true),

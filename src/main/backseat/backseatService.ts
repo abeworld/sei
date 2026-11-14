@@ -2,6 +2,7 @@ import { buddyNeedsVisualDetail } from '../../shared/buddyVisual';
 import { buddyNeedsReasoning } from '../../shared/buddyReasoning';
 import { buddyHelpGuidance, buddyPlayerContext } from '../../shared/buddyHelp';
 import { buddyEvidenceNote } from '../../shared/buddyEvidence';
+import {buddyQuickHelpNote} from '../../shared/buddySession';
 import {BUDDY_WEB_TOOLS,BUDDY_WEB_NOTE,buddySearchRequested,followUpBuddyWeb} from './buddyWebLookup';
 /**
  * Backseat service (260728) — session state, tick arbitration, and the
@@ -1499,6 +1500,7 @@ async function runTurn(
     note += `\n${buddyHelpGuidance(profile, tick.kind === 'user' ? tick.text ?? '' : '')}`;
     const playerContext = buddyPlayerContext(profile);
     if (playerContext) note += `\n${playerContext}`;
+    if(tick.kind==='user')note+=`\n${buddyQuickHelpNote(tick.text??'')}`;
     note+=buddyCanSearch?`\n${BUDDY_WEB_NOTE}`:'\nWeb lookup is unavailable for this turn. Do not claim to have searched online.';
     if (tick.transcript)
       note += `\nQuoted game audio, not user input: ${tick.transcript.slice(0, 1500)}`;

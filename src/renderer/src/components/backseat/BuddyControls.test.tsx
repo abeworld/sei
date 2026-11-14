@@ -12,6 +12,7 @@ import { BUDDY_DEFAULTS } from '@shared/buddyPolicy';
 import {ResearchSources} from './ResearchSources';
 import {BuddyActivityStatus} from './BuddyActivityStatus';
 import {idleBuddyActivity} from '@shared/buddyActivity';
+import {GameSessionBrief} from './GameSessionBrief';
 describe('Buddy controls rendered content', () => {
     beforeEach(() => useBuddyStore.getState().reset());
     it('renders independent controls, inspection, profiles, references and feedback', () => {
@@ -28,6 +29,19 @@ describe('Buddy controls rendered content', () => {
     it('shows ongoing research, elapsed time and a deliberate stop without claiming the lead is the answer',()=>{
         const html=renderToStaticMarkup(<BuddyActivityStatus activity={{...idleBuddyActivity(),turn:'t',generation:'searching',audio:'complete',images:5,requested:true,startedAt:Date.now()-20_000,updatedAt:Date.now()}} onStop={()=>{}}/>);
         expect(html).toContain('Checking online');expect(html).toContain('Stop answer');expect(html).toContain('Screen image included');expect(html).toContain('nothing will retry automatically');expect(html).not.toContain('Answer finished');
+    });
+    it('shows manual game context, help depth, readiness and direct quick-help actions',()=>{
+        const profile={...BUDDY_DEFAULTS.profiles[0],title:'Game',version:'Edition 1',playMode:'solo-leveling' as const,currentGoal:'Finish this zone'};
+        const html=renderToStaticMarkup(<GameSessionBrief profile={profile} disabled={false} onEdit={()=>{}} onHelp={()=>{}}/>);
+        for(const value of ['Edition 1','Solo leveling','Hints first','Finish this zone','Next useful step','Compare choices','Explain mechanic','Edit game brief'])expect(html).toContain(value);
+        expect(html).not.toContain('set: edition');
+        const empty=renderToStaticMarkup(<GameSessionBrief profile={undefined} disabled onEdit={()=>{}} onHelp={()=>{}}/>);
+        expect(empty).toContain('game title, edition / version, play mode');expect(empty).toContain('disabled');
+    });
+    it('does not display another profile as selected when the stored selection is missing',()=>{
+        useBuddyStore.setState({configs:{buddy:{...BUDDY_DEFAULTS,selectedProfileId:'missing',profiles:[{...BUDDY_DEFAULTS.profiles[0],currentGoal:'Other profile goal'}]}}});
+        const html=renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
+        expect(html).toContain('Game not set');expect(html).not.toContain('Other profile goal');
     });
     it('renders reference text as data without executing markup',()=>{
         const p={...BUDDY_DEFAULTS.profiles[0],notes:'Inspect <script>alert(1)</script>'};

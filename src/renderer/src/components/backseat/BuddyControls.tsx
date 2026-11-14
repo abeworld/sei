@@ -3,8 +3,10 @@ import {InspectionRegion} from './InspectionRegion';
 import {ReferencePreview} from './ReferencePreview';
 import {ResearchSources} from './ResearchSources';
 import {BuddyActivityStatus} from './BuddyActivityStatus';
+import {GameSessionBrief} from './GameSessionBrief';
+import {BUDDY_PLAY_MODES,BUDDY_QUICK_QUESTIONS,type BuddyQuickHelp} from '@shared/buddySession';
 import type {BuddyActivity} from '@shared/buddyActivity';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { sei } from '../../lib/ipcClient';
 import { useBuddyStore,cancelBuddyQuestion } from '../../lib/stores/useBuddyStore';
 import { useBackseatStore, backseatCapture } from '../../lib/stores/useBackseatStore';
@@ -30,6 +32,8 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
     const [helpStyle,setHelpStyle]=useState('profile');
     const [sendingFollowup,setSendingFollowup]=useState(false);
+    const [quickPending,setQuickPending]=useState(false);
+    const profileEditor=useRef<HTMLDivElement>(null);
     const styledQuestion=(body:string)=>helpStyle==='hint'?`Hint only: ${body}`:helpStyle==='solution'?`Full solution: ${body}`:body;
     const requestedQuestion=styledQuestion(question);
     const [open, setOpen] = useState(initiallyOpen);
@@ -72,9 +76,16 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
         if (action === 'talk')
             useBuddyStore.setState(s => ({ pttHeld: !s.pttHeld }));
     }), [characterId, requestedQuestion]);
-    const profile = c.profiles.find(p => p.id === c.selectedProfileId) ?? c.profiles[0];
+    const profile = c.profiles.find(p => p.id === c.selectedProfileId);
     const updateProfile = (patch: Partial<NonNullable<typeof profile>>) => { if (profile)
         save({ profiles: c.profiles.map(p => p.id === profile.id ? { ...p, ...patch } : p) }); };
+    const quickHelp=async(kind:BuddyQuickHelp)=>{
+        const voice=useVoiceStore.getState(),capture=backseatCapture();
+        if(!c.enabled||!capture||voice.status!=='live'||voice.callCharacterId!==characterId||useBackseatStore.getState().sharingFor!==characterId){setNotice('Start a live call and share a game window for quick help.');return;}
+        if(quickPending)return;
+        const text=BUDDY_QUICK_QUESTIONS[kind];setQuestion(text);setHelpStyle('profile');setQuickPending(true);
+        try{await capture.sendUserTick(text,undefined,{awaitOutcome:true});setNotice('Quick-help response generated.');}catch(e){setNotice(String(e));}finally{setQuickPending(false);}
+    };
     const exportFeedback = async () => { const {research:_research,...diagnostic} = await sei.buddyDiagnostics(characterId); const blob = new Blob([JSON.stringify({ version: 1, diagnostic, preferences: { sociability: c.sociability, advice: c.advice, focus: c.focus } }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = 'buddy-feedback.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Export contains diagnostic metadata only; no screenshots, transcript, notes, research sources or credentials.'); };
     const label: React.CSSProperties = { display: 'grid', gap: 4, margin: '8px 0' };
     const control: React.CSSProperties = { padding: 6, color: 'inherit', background: '#252a36', border: '1px solid #687080', borderRadius: 5 };
@@ -86,6 +97,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <p>View: {source ?? 'not sharing'} · Mic: {microphone ? 'muted' : c.pushToTalk && !held ? 'closed (push-to-talk)' : 'open'} · Buddy audio: {outputMuted ? 'muted' : 'on'}</p>
  <button style={control} disabled={!c.enabled} onClick={focus}>{c.focus ? 'Release focus' : 'Focus'} (Ctrl+Alt+F)</button>{' '}
  <button style={control} onClick={stopAnswer}>Stop speaking</button>
+ <GameSessionBrief profile={profile} disabled={!c.enabled||!live||!watching||quickPending||preparing} onHelp={kind=>void quickHelp(kind)} onEdit={()=>{profileEditor.current?.scrollIntoView({block:'start'});profileEditor.current?.focus({preventScroll:true});}}/>
  <TranscriptCorrection characterId={characterId}/>
  <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
  <button style={control} disabled={!live||!heard?.trim()} onClick={()=>{
@@ -116,9 +128,11 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <label style={label}>ChatGPT model for deeper game help<select style={control} value={c.strategyModel ?? ''} onChange={e=>save({strategyModel:e.target.value})}><option value="">Current model · higher supported reasoning</option>{models.map(m=><option key={m.id} value={m.id}>{m.label??m.id}</option>)}</select></label>
  <p>Only direct strategy questions escalate. Banter and trivia retain the normal model. Higher reasoning can take longer and consume more allowance. Other providers keep their existing route.</p>
  <label style={label}><span><input type="checkbox" checked={c.clips} onChange={e => save({ clips: e.target.checked })}/> Record rolling clips (applies on next share)</span></label>
+ <div ref={profileEditor} tabIndex={-1}>
  <label style={label}>Pinned game profile<select style={control} value={c.selectedProfileId} onChange={e => save({ selectedProfileId: e.target.value })}>{c.profiles.map(p => <option key={p.id} value={p.id}>{p.title || 'Untitled game'}</option>)}</select></label>
  <button style={control} disabled={c.profiles.length >= 20} onClick={() => { const id = crypto.randomUUID(); save({ selectedProfileId: id, profiles: [...c.profiles, { id, title: 'New game', version: '', spoilers: 'hints-first', notes: '' }] }); }}>Create profile</button>
- {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Version / mode<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label>
+ {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Edition / version<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label>
+ <label style={label}>Play mode<select style={control} value={profile.playMode??'unspecified'} onChange={e=>updateProfile({playMode:e.target.value as NonNullable<typeof profile.playMode>})}>{Object.entries(BUDDY_PLAY_MODES).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
  <label style={label}>Player context (optional)<textarea style={control} rows={2} maxLength={1500} placeholder="For example: level 22 mage, mostly solo" value={profile.playerContext??''} onChange={e=>updateProfile({playerContext:e.target.value})}/></label>
  <label style={label}>Current goal (optional)<textarea style={control} rows={2} maxLength={1000} placeholder="For example: finish quests in this zone" value={profile.currentGoal??''} onChange={e=>updateProfile({currentGoal:e.target.value})}/></label>
  <p>Only what you enter here is saved as profile context. These fields start empty and are not automatically filled from screenshots or other apps. Update or clear them as you progress.</p>
@@ -131,6 +145,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
             setNotice('Reference must be 16 KB or smaller.');
             return;
         } void file.text().then(notes => updateProfile({ notes })); }}/></label></>}
+ </div>
  <p><button style={control} onClick={() => void sei.knowledgeRestoreCompaction(characterId).then(() => setNotice('Latest pre-compaction knowledge snapshot restored.')).catch(e => setNotice(String(e)))}>Restore knowledge before compaction</button></p>
  <p>Mark the last interaction:</p>{(['useful', 'annoying', 'wrong'] as const).map(v => <button key={v} style={{ ...control, marginRight: 4 }} onClick={() => void sei.buddyFeedback(characterId, v).then(() => setNotice('Feedback saved as metadata.'))}>{v}</button>)}
  <p><button style={control} onClick={() => void sei.buddyDiagnostics(characterId).then(setDiag)}>Refresh diagnostics</button>{' '}<button style={control} onClick={() => void exportFeedback()}>Export feedback</button>{' '}<button style={control} onClick={() => void sei.buddyClearDiagnostics(characterId).then(() => { setDiag(null); setNotice('Diagnostic metadata deleted.'); })}>Delete diagnostics</button></p>

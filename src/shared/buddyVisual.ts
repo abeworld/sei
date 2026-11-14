@@ -1,4 +1,5 @@
 /** Bounded source-detail policy shared by capture, prompting and tests. */
+import {buddyQuickIntent} from './buddySession';
 export const BUDDY_CAPTURE_WIDTH = 3840;
 export const BUDDY_CAPTURE_HEIGHT = 2160;
 export const BUDDY_DETAIL_EDGE = 2560;
@@ -8,6 +9,7 @@ export const BUDDY_DETAIL_MAX_DATA_URL = 8_000_000;
 
 /** Cheap routing only: ordinary conversation/trivia does not need detailed pixels. */
 export function buddyNeedsVisualDetail(text: string): boolean {
+  if(buddyQuickIntent(text))return true;
   const question = text.trim().toLowerCase().replace(/[’‘]/g, "'");
   // An explicit request to inspect/read the shared view wins over topic words.
   if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the|my)|(?:can|could) you (?:see|read) (?:it|this|that)|(?:see|check|read) (?:it|this|that) (?:now|again))\b/.test(question)) return true;

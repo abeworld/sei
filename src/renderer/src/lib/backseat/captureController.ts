@@ -108,7 +108,7 @@ export interface CaptureHandle {
    * BackseatTick.mic); `t0`/`t1` are the utterance's span, used to judge
    * whether the shared window was playing speech under it.
    */
-  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; valid?: () => boolean}) => Promise<void>;
+  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; awaitOutcome?:boolean; valid?: () => boolean}) => Promise<void>;
   /**
    * The companion just said something. Push the scheduled look back a full
    * fresh interval: main already spoke about these seconds, and an idle tick
@@ -1007,19 +1007,25 @@ export async function startCapture(
         }
       })();
     },
-    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; valid?: () => boolean}) => {
-      if (stopped) {if(options?.detail || options?.conversationOnly)throw new Error('Share ended. Start a new share before asking.');return;}
+    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; awaitOutcome?:boolean; valid?: () => boolean}) => {
+      if (stopped) {if(options?.detail || options?.conversationOnly || options?.awaitOutcome)throw new Error('Share ended. Start a new share before asking.');return;}
       const pendingQuestion=useBuddyStore.getState().configs[characterId]?.enabled?beginBuddyQuestion(characterId):null;
       try {
       const profileKey=()=>{const c=useBuddyStore.getState().configs[characterId];return JSON.stringify(c?.profiles.find(p=>p.id===c.selectedProfileId));};
       const sendProfile=profileKey();
       const sendValid=()=>{
         const valid=!stopped && (pendingQuestion?.valid()??true) && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
-        if(!valid&&(options?.detail || options?.conversationOnly))throw new Error('Request stopped, expired or the share/profile changed. Please ask again.');
+        if(!valid&&(options?.detail || options?.conversationOnly || options?.awaitOutcome))throw new Error('Request stopped, expired or the share/profile changed. Please ask again.');
         return valid;
       };
       const buddyCfg=useBuddyStore.getState().configs[characterId];
       const command=buddyCfg?.enabled?buddyCommand(text):null;
+      const needsOutcome=!!(options?.detail||options?.awaitOutcome);
+      const requireAnswer=(outcome:BackseatTickOutcome|undefined)=>{
+        if(needsOutcome&&outcome!=='spoke')throw new Error(options?.detail
+          ?`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`
+          :`Quick help did not produce an answer (${outcome??'not acknowledged'}). Nothing will retry automatically.`);
+      };
       if(command==='focus'||command==='chat') await useBuddyStore.getState().focus(characterId,command==='focus');
       if (options?.conversationOnly) {
         if (!buddyCfg?.enabled) throw new Error('Enable Buddy for text follow-ups.');
@@ -1055,8 +1061,8 @@ export async function startCapture(
       const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       if (!grid) {
         pendingQuestion?.finish();
-        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(options?.detail?{awaitOutcome:true}:{})});
-        if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
+        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(needsOutcome?{awaitOutcome:true}:{})});
+        requireAnswer(outcome);
         return;
       }
       // What the game said around the moment they reacted to — the flush
@@ -1081,8 +1087,8 @@ export async function startCapture(
         : undefined;
       if(!sendValid())return;
       pendingQuestion?.finish();
-      const outcome=await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(options?.detail?{awaitOutcome:true}:{}), ...(micInfo ? { mic: micInfo } : {}) });
-      if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
+      const outcome=await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(needsOutcome?{awaitOutcome:true}:{}), ...(micInfo ? { mic: micInfo } : {}) });
+      requireAnswer(outcome);
       } finally {pendingQuestion?.finish();}
     },
     noteSpoke: () => {

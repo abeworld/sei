@@ -4,6 +4,12 @@ import {lookupBuddyReferences} from './buddyReferences';
 
 const config=()=>BuddyConfigSchema.parse({profiles:[{id:'wow',title:'WoW',version:'3.3.5',notes:'# Copper\nCopper ore needs mining.\nSource: https://example.com/copper\n\n# Iron\nIron ore is elsewhere.\nSource: https://example.com/iron'}],selectedProfileId:'wow'});
 describe('scoped local reference provenance',()=>{
+  it('uses the selected manual goal to find useful notes for a generic next-step question',()=>{
+    const c=config();c.profiles[0].currentGoal='Find copper ore';
+    expect(buddyReference(c,"What's next?")).toContain('Copper ore needs mining.');
+    expect(lookupBuddyReferences(c,'Hint only: What should I do next?')[0].line).toBe(2);
+    c.selectedProfileId='missing';expect(lookupBuddyReferences(c,"What's next?")).toEqual([]);
+  });
   it('carries a section source even when it follows the fact, without leaking another section',()=>{
     const hits=lookupBuddyReferences(config(),'How do I mine copper?');
     expect(hits).toHaveLength(1);

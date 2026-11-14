@@ -13,9 +13,9 @@ describe('Buddy settings disk ordering',()=>{
  it('serializes writes behind held rename and preserves latest edit',async()=>{h.hold=new Promise<void>(r=>h.release=r);const first=writeBuddyConfig('buddy',BuddyConfigSchema.parse({sociability:'quiet'}));while(h.renames===0)await new Promise(r=>setTimeout(r,0));const latest=writeBuddyConfig('buddy',BuddyConfigSchema.parse({sociability:'chatty'}));await new Promise(r=>setTimeout(r,15));expect(h.renames).toBe(1);h.release!();await Promise.all([first,latest]);expect((await readBuddyConfig('buddy')).sociability).toBe('chatty');expect(await readdir(path.join(h.root,'buddy'))).toEqual(['buddy.json']);});
  it('cleans failed temporary write and allows subsequent save',async()=>{h.fail=true;await expect(writeBuddyConfig('buddy',BuddyConfigSchema.parse({}))).rejects.toThrow('simulated');await writeBuddyConfig('buddy',BuddyConfigSchema.parse({trivia:false}));expect((await readBuddyConfig('buddy')).trivia).toBe(false);expect(await readdir(path.join(h.root,'buddy'))).toEqual(['buddy.json']);});
  it('round-trips manual context and clears it without changing references',async()=>{
-  const c=BuddyConfigSchema.parse({profiles:[{id:'game',title:'Game',playerContext:'Level 22 mage',currentGoal:'Mining',notes:'Copper reference'}],selectedProfileId:'game'});
+  const c=BuddyConfigSchema.parse({profiles:[{id:'game',title:'Game',playerContext:'Level 22 mage',currentGoal:'Mining',playMode:'solo-leveling',notes:'Copper reference'}],selectedProfileId:'game'});
   await writeBuddyConfig('buddy',c);expect((await readBuddyConfig('buddy')).profiles[0]).toEqual(c.profiles[0]);
   c.profiles[0].playerContext='';c.profiles[0].currentGoal='';await writeBuddyConfig('buddy',c);
-  expect((await readBuddyConfig('buddy')).profiles[0]).toMatchObject({playerContext:'',currentGoal:'',notes:'Copper reference'});
+  expect((await readBuddyConfig('buddy')).profiles[0]).toMatchObject({playerContext:'',currentGoal:'',playMode:'solo-leveling',notes:'Copper reference'});
  });
 });

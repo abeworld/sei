@@ -1,8 +1,10 @@
 /** Deterministic routing: no extra classification request and no automatic-turn escalation. */
+import {buddyQuickIntent} from './buddySession';
 
 export function buddyNeedsReasoning(text: string, kind: string): boolean {
 
   if (kind !== 'user') return false;
+  const quick=buddyQuickIntent(text);if(quick==='next'||quick==='compare')return true;
 
   const q = text.trim().toLowerCase();
   if (/\b(?:think (?:carefully|it through)|reason (?:carefully|through))\b/.test(q)) return true;
