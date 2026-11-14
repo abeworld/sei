@@ -2,9 +2,11 @@ import {TranscriptCorrection} from './TranscriptCorrection';
 import {InspectionRegion} from './InspectionRegion';
 import {ReferencePreview} from './ReferencePreview';
 import {ResearchSources} from './ResearchSources';
+import {BuddyActivityStatus} from './BuddyActivityStatus';
+import type {BuddyActivity} from '@shared/buddyActivity';
 import React, { useEffect, useState } from 'react';
 import { sei } from '../../lib/ipcClient';
-import { useBuddyStore } from '../../lib/stores/useBuddyStore';
+import { useBuddyStore,cancelBuddyQuestion } from '../../lib/stores/useBuddyStore';
 import { useBackseatStore, backseatCapture } from '../../lib/stores/useBackseatStore';
 import { useVoiceStore } from '../../lib/stores/useVoiceStore';
 import { useUiStore } from '../../lib/stores/useUiStore';
@@ -17,8 +19,13 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const error = useBuddyStore(s => s.error);
     const held = useBuddyStore(s => s.pttHeld);
     const source = useBackseatStore(s => s.sourceName);
+    const watching=useBackseatStore(s=>s.sharingFor)===characterId;
     const microphone = useUiStore(s => s.callMuted);
     const outputMuted = useUiStore(s => s.callDeafened);
+    const voiceStatus=useVoiceStore(s=>s.status),voiceCharacter=useVoiceStore(s=>s.callCharacterId),heard=useVoiceStore(s=>s.lastHeard);
+    const live=voiceStatus==='live'&&voiceCharacter===characterId;
+    const showActivity=live&&watching&&cfg?.enabled!==false;
+    const preparing=useBuddyStore(s=>!!s.preparing[characterId]);
     const [diag, setDiag] = useState<BuddyDiagnostics | null>(null), [notice, setNotice] = useState('');
     const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
     const [helpStyle,setHelpStyle]=useState('profile');
@@ -27,16 +34,18 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const requestedQuestion=styledQuestion(question);
     const [open, setOpen] = useState(initiallyOpen);
     const [research,setResearch]=useState<BuddyResearch>();
-    useEffect(()=>{if(!open)return;let active=true;setResearch(undefined);
-      const refresh=()=>void sei.buddyDiagnostics(characterId).then(d=>{if(active)setResearch(d.research);}).catch(()=>{});
-      refresh();const timer=setInterval(refresh,1500);return()=>{active=false;clearInterval(timer);};
-    },[open,characterId]);
+    const [activity,setActivity]=useState<BuddyActivity>(),[statusAvailable,setStatusAvailable]=useState(true);
+    useEffect(()=>{setResearch(undefined);setActivity(undefined);if(!open&&!showActivity)return;let active=true,pending=false;
+      const refresh=async()=>{if(pending)return;pending=true;try{const d=await sei.buddyDiagnostics(characterId);if(active){setResearch(d.research);setActivity(d.activity);setStatusAvailable(true);}}catch{if(active)setStatusAvailable(false);}finally{pending=false;}};
+      void refresh();const timer=showActivity?setInterval(()=>void refresh(),1500):undefined;return()=>{active=false;clearInterval(timer);};
+    },[open,showActivity,characterId]);
     const [regionRequest,setRegionRequest]=useState(0);
     const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
     useEffect(() => { void sei.llmListModels?.('chatgpt').then(r => setModels(r.models.filter(m=>m.vision !== 'no'))).catch(()=>{}); }, []);
     const c = cfg ?? BUDDY_DEFAULTS;
     const save = (patch: Partial<BuddyConfig>) => void useBuddyStore.getState().save(characterId, { ...c, ...patch });
     const focus = () => void useBuddyStore.getState().focus(characterId, !useBuddyStore.getState().configs[characterId]?.focus);
+    const stopAnswer=()=>{cancelBuddyQuestion(characterId);useVoiceStore.getState().interrupt();};
     const inspect = async () => { const capture = backseatCapture(); if (!capture) {
         setNotice('Share a game window to inspect it. Ordinary voice conversation is still available.');
         return;
@@ -71,13 +80,19 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const control: React.CSSProperties = { padding: 6, color: 'inherit', background: '#252a36', border: '1px solid #687080', borderRadius: 5 };
     return <aside aria-label="Buddy companion controls" style={{ position: 'absolute', right: 16, top: 64, zIndex: 25, maxWidth: 380, width: 'calc(100% - 32px)', color: '#f5f5fa', fontSize: 13 }}>
  <button style={control} onClick={() => setOpen(!open)} aria-expanded={open}>Buddy {c.focus ? ' · Focus' : ''} {held ? ' · Talking' : ''} {open ? '▴' : '▾'}</button>
+ {showActivity&&<BuddyActivityStatus activity={activity} preparing={preparing} available={statusAvailable} onStop={stopAnswer}/>}
  {open && <div style={{ padding: 14, background: '#171c28f5', border: '1px solid #687080', borderRadius: 8, maxHeight: '70vh', overflowY: 'auto' }}>
  <label style={label}><span><input type="checkbox" checked={c.enabled} onChange={e => save({ enabled: e.target.checked })}/> Buddy V1 experiment</span></label>
  <p>View: {source ?? 'not sharing'} · Mic: {microphone ? 'muted' : c.pushToTalk && !held ? 'closed (push-to-talk)' : 'open'} · Buddy audio: {outputMuted ? 'muted' : 'on'}</p>
  <button style={control} disabled={!c.enabled} onClick={focus}>{c.focus ? 'Release focus' : 'Focus'} (Ctrl+Alt+F)</button>{' '}
- <button style={control} onClick={() => useVoiceStore.getState().interrupt()}>Stop speaking</button>
+ <button style={control} onClick={stopAnswer}>Stop speaking</button>
  <TranscriptCorrection characterId={characterId}/>
  <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>
+ <button style={control} disabled={!live||!heard?.trim()} onClick={()=>{
+   const voice=useVoiceStore.getState();if(voice.status!=='live'||voice.callCharacterId!==characterId||!voice.lastHeard?.trim())return;
+   if(voice.lastHeard.length>1000){setNotice('Use Corrected question to review this long voice question in full.');return;}
+   setQuestion(voice.lastHeard);setHelpStyle('profile');setNotice('Voice question loaded. Review it, then use Inspect or Look this up online. No request has been sent.');
+ }}>Reuse last voice question</button>
  <label style={label}>Help for this question<select style={control} value={helpStyle} onChange={e=>setHelpStyle(e.target.value)}><option value="profile">Use profile spoiler preference</option><option value="hint">One hint only</option><option value="solution">Full solution for this question</option></select></label>
  <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
  <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`${helpStyle==='hint'?'Hint only: ':helpStyle==='solution'?'Full solution: ':''}Think it through: ${question}`).catch(e=>setNotice(String(e)))}>Think through this question</button>

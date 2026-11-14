@@ -10,6 +10,8 @@ import { BuddyControls } from './BuddyControls';
 import { useBuddyStore, buddyInputOpen } from '../../lib/stores/useBuddyStore';
 import { BUDDY_DEFAULTS } from '@shared/buddyPolicy';
 import {ResearchSources} from './ResearchSources';
+import {BuddyActivityStatus} from './BuddyActivityStatus';
+import {idleBuddyActivity} from '@shared/buddyActivity';
 describe('Buddy controls rendered content', () => {
     beforeEach(() => useBuddyStore.getState().reset());
     it('renders independent controls, inspection, profiles, references and feedback', () => {
@@ -22,6 +24,10 @@ describe('Buddy controls rendered content', () => {
     it('shows real page-read status and excludes executable source URLs',()=>{
         const html=renderToStaticMarkup(<ResearchSources research={{status:'partial',sources:[{title:'<Guide>',url:'https://example.com/guide',read:false},{title:'Bad source',url:'javascript:alert(1)',read:true}]}}/>);
         expect(html).toContain('https://example.com/guide');expect(html).toContain('search result only');expect(html).toContain('&lt;Guide&gt;');expect(html).not.toContain('javascript:');
+    });
+    it('shows ongoing research, elapsed time and a deliberate stop without claiming the lead is the answer',()=>{
+        const html=renderToStaticMarkup(<BuddyActivityStatus activity={{...idleBuddyActivity(),turn:'t',generation:'searching',audio:'complete',images:5,requested:true,startedAt:Date.now()-20_000,updatedAt:Date.now()}} onStop={()=>{}}/>);
+        expect(html).toContain('Checking online');expect(html).toContain('Stop answer');expect(html).toContain('Screen image included');expect(html).toContain('nothing will retry automatically');expect(html).not.toContain('Answer finished');
     });
     it('renders reference text as data without executing markup',()=>{
         const p={...BUDDY_DEFAULTS.profiles[0],notes:'Inspect <script>alert(1)</script>'};

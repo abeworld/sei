@@ -1,4 +1,4 @@
-import { useBuddyStore, buddyInputOpen } from './useBuddyStore';
+import { useBuddyStore, buddyInputOpen, cancelBuddyQuestion } from './useBuddyStore';
 /**
  * useVoiceStore (260705, multi-companion 260706) — the live voice-call session.
  *
@@ -1392,6 +1392,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // would land its line a second later, which reads as the companion
     // carrying on with the sentence she was interrupted in.
     const sharing = useBackseatStore.getState().sharingFor;
+    if(sharing)cancelBuddyQuestion(sharing);
     if (sharing) void sei.backseatInterrupt?.(sharing).catch(() => {});
   }
 

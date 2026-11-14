@@ -23,7 +23,7 @@ import {INSPECTION_TTL_MS} from './inspectionSnapshot';
 import { sei } from '../ipcClient';
 import { buddyCommand } from '@shared/buddyPolicy';
 import { buddyNeedsVisualDetail, BUDDY_CAPTURE_WIDTH, BUDDY_CAPTURE_HEIGHT } from '@shared/buddyVisual';
-import { useBuddyStore } from '../stores/useBuddyStore';
+import { useBuddyStore,beginBuddyQuestion } from '../stores/useBuddyStore';
 import {
   BUFFER_MS,
   CLIP_MS,
@@ -1009,11 +1009,13 @@ export async function startCapture(
     },
     sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; valid?: () => boolean}) => {
       if (stopped) {if(options?.detail || options?.conversationOnly)throw new Error('Share ended. Start a new share before asking.');return;}
+      const pendingQuestion=useBuddyStore.getState().configs[characterId]?.enabled?beginBuddyQuestion(characterId):null;
+      try {
       const profileKey=()=>{const c=useBuddyStore.getState().configs[characterId];return JSON.stringify(c?.profiles.find(p=>p.id===c.selectedProfileId));};
       const sendProfile=profileKey();
       const sendValid=()=>{
-        const valid=!stopped && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
-        if(!valid&&(options?.detail || options?.conversationOnly))throw new Error('Request expired or the share/profile changed. Please ask again.');
+        const valid=!stopped && (pendingQuestion?.valid()??true) && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
+        if(!valid&&(options?.detail || options?.conversationOnly))throw new Error('Request stopped, expired or the share/profile changed. Please ask again.');
         return valid;
       };
       const buddyCfg=useBuddyStore.getState().configs[characterId];
@@ -1025,6 +1027,7 @@ export async function startCapture(
         held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;
         if (!sendValid()) return;
         // No compositor, detail capture or game-audio transcription flush.
+        pendingQuestion?.finish();
         const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],conversationOnly:true,awaitOutcome:true});
         if (outcome!=='spoke' && !(outcome==='silent' && command)) throw new Error(`Follow-up did not produce an answer (${outcome??'not acknowledged'}). Wait or stop the current answer before retrying.`);
         return;
@@ -1051,6 +1054,7 @@ export async function startCapture(
       if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
       const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       if (!grid) {
+        pendingQuestion?.finish();
         const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(options?.detail?{awaitOutcome:true}:{})});
         if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
         return;
@@ -1076,8 +1080,10 @@ export async function startCapture(
           }
         : undefined;
       if(!sendValid())return;
+      pendingQuestion?.finish();
       const outcome=await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(options?.detail?{awaitOutcome:true}:{}), ...(micInfo ? { mic: micInfo } : {}) });
       if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
+      } finally {pendingQuestion?.finish();}
     },
     noteSpoke: () => {
       lastSpokeLocalAt = Date.now();

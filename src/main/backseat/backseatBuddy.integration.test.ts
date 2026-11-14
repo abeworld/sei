@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   webRuns: [] as string[],
   timeline: [] as string[],
   logs: [] as string[],
+  webGate: null as null | {promise:Promise<void>;release:()=>void},
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' } }));
@@ -83,7 +84,7 @@ vi.mock('./backseatLog', () => ({
   NULL_BACKSEAT_LOG: { line: () => {}, close: async () => {} },
 }));
 vi.mock('../../bot/web/webTools.js',async original=>{const actual=await original<typeof import('../../bot/web/webTools.js')>();return {...actual,createWebSession:()=>{
- const refs=new Map();return {refs,beginTurn(){},runTool:async(name:string)=>{h.webRuns.push(name);h.timeline.push(`web:${name}`);if(name==='search')refs.set('a',{url:'https://example.com/wrath',title:'Wrath guide'});return {content:'A source about this exact edition.',is_error:false};}};
+ const refs=new Map();return {refs,beginTurn(){},runTool:async(name:string)=>{h.webRuns.push(name);h.timeline.push(`web:${name}`);const gate=h.webGate;h.webGate=null;if(gate)await gate.promise;if(name==='search')refs.set('a',{url:'https://example.com/wrath',title:'Wrath guide'});return {content:'A source about this exact edition.',is_error:false};}};
 }};});
 
 import { buddyDelivery, buddyFocus, buddyGet, buddySet, buddyDiagnostics } from './buddyService';
@@ -116,7 +117,7 @@ function hold(): void {
 describe('integrated Buddy persistence and cancellation', () => {
  beforeEach(() => {
   vi.useFakeTimers({toFake:['Date']}); now+=100000;vi.setSystemTime(now);
-  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.modelGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];
+  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.modelGate=null;h.webGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];
   initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.timeline.push(`said:${m.text}`);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
  afterEach(async()=>{h.appendGate?.release();await endBackseat(CH);vi.useRealTimers();});
@@ -126,6 +127,24 @@ describe('integrated Buddy persistence and cancellation', () => {
   expect(h.routes[0]).toMatchObject({reasoning:'deep'});
   await tick('user','Ask me a trivia question');
   expect(h.routes[1]).toEqual({});
+ });
+ it('reports model work, queued speech and actual playback separately',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');let release!:()=>void;
+  h.modelGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  const pending=tick('user','What is my character name?');await flush();
+  expect(buddyDiagnostics(CH).activity).toMatchObject({generation:'thinking',audio:'none',images:1});
+  release();await pending;expect(buddyDiagnostics(CH).activity).toMatchObject({generation:'complete',audio:'queued'});
+  await buddyDelivery(CH,h.speech[0].id,'started');expect(buddyDiagnostics(CH).activity?.audio).toBe('speaking');
+  await buddyDelivery(CH,h.speech[0].id,'completed');expect(buddyDiagnostics(CH).activity?.audio).toBe('complete');
+ });
+ it('does not report an answer finished when only the research lead has played',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');let release!:()=>void;
+  h.webGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  h.rawReplies.push({content:[{type:'text',text:'Let me check.'},{type:'tool_use',id:'s',name:'search',input:{query:'hunter guide'}}]},
+   {content:[{type:'tool_use',id:'v',name:'visit',input:{ref:'a'}}]}, {content:[{type:'text',text:'The source supports this option.'}]});
+  const pending=tick('user','Look this up online: hunter guide');await flush();
+  await buddyDelivery(CH,h.speech[0].id,'completed');expect(buddyDiagnostics(CH).activity).toMatchObject({generation:'searching',audio:'complete'});
+  release();await pending;expect(buddyDiagnostics(CH).activity).toMatchObject({generation:'complete',audio:'queued'});
  });
  it('researches with a spoken lead, read-only tools and actual source metadata',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');

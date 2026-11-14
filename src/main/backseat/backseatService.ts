@@ -134,6 +134,10 @@ import {
   buddyFocus,
   buddySet,
   reserveBuddy,
+  beginBuddyActivity,
+  updateBuddyActivity,
+  queueBuddyAudio,
+  stopBuddyActivity,
   type BuddyRuntime,
 } from "./buddyService";
 import {
@@ -403,6 +407,7 @@ function buddyTrace(s:Session,event:string,data:Record<string,string|number|bool
   if(s.buddy?.config.enabled)s.log.line(`Buddy trace ${JSON.stringify({event,...data})}`);
 }
 const generatedParts=new WeakMap<AbortController,number>();
+const requestIds=new WeakMap<AbortController,string>();
 
 export function getBackseatState(characterId: string): BackseatState | null {
   return sessions.get(characterId)?.state ?? null;
@@ -748,6 +753,7 @@ export function interruptBackseat(characterId: string): void {
   if (s?.buddy?.config.enabled && s.buddy.policy.topic)
     s.buddy.policy.interrupted = true;
   if (!s) return;
+  if(s.buddy)stopBuddyActivity(s.buddy);
   // 260925 act: a barge-in also withdraws a "want me to ...?" offer. The
   // player talked over the companion, so there is no telling how much of the
   // offer they heard, and their words are not an answer to it.
@@ -1024,6 +1030,8 @@ export async function handleTick(
   // (4 of 18 runs in the 261009 live replay). Everything below runs under
   // this claim, so a lower tick is dropped and a higher one preempts it.
   const ctrl = new AbortController();
+  const requestId=randomUUID();requestIds.set(ctrl,requestId);
+  if(s.buddy?.config.enabled)beginBuddyActivity(s.buddy,requestId,isUser);
   s.inflight = ctrl;
   s.inflightKind = tick.kind;
   // 261010: the line will be spoken about 1.5 s from now; warm TTS meanwhile.
@@ -1034,13 +1042,18 @@ export async function handleTick(
   generatedParts.set(ctrl,0);
   try {
     await prepareAndRunTurn(s, tick, ctrl, { isUser, label, acting });
-    if(ctrl.signal.aborted || s.inflight!==ctrl)return 'aborted';
-    if (s.buddy?.config.enabled ? (generatedParts.get(ctrl)??0)>0 : s.lastSpokeAt !== spokeBefore) return "spoke";
+    if(ctrl.signal.aborted || s.inflight!==ctrl){if(s.buddy)stopBuddyActivity(s.buddy,requestId);return 'aborted';}
+    const spoke=s.buddy?.config.enabled ? (generatedParts.get(ctrl)??0)>0 : s.lastSpokeAt !== spokeBefore;
+    if(s.buddy?.config.enabled)updateBuddyActivity(s.buddy,requestId,spoke||!isUser?'complete':'failed');
+    if (spoke) return "spoke";
     return "silent";
   } catch (err) {
     const e = err as { name?: string; message?: string };
-    if (e?.name === "AbortError" || /abort/i.test(e?.message ?? ""))
+    if (ctrl.signal.aborted || s.inflight!==ctrl || e?.name === "AbortError" || /abort/i.test(e?.message ?? "")) {
+      if(s.buddy)stopBuddyActivity(s.buddy,requestId);
       return "aborted";
+    }
+    if(s.buddy?.config.enabled)updateBuddyActivity(s.buddy,requestId,'failed');
     slog(s, `turn failed: ${e?.message}`, true);
     s.failedTurns += 1;
     // Analytics (260828): genuine backseat turn failure (aborts excluded
@@ -1344,7 +1357,7 @@ async function runTurn(
   if (!character) return;
   const config = await loadConfig();
   const buddy = s.buddy?.config.enabled ? s.buddy : null;
-  const turnTag = randomUUID();
+  const turnTag = requestIds.get(ctrl)??randomUUID();
   const [{ summary, history }, memory, knowledge] = await Promise.all([
     readChatContext(s.characterId),
     readMemoryTail(s.characterId),
@@ -1555,6 +1568,7 @@ async function runTurn(
     },
   ];
   const imageCount=content.filter(b => (b as {type:string}).type === 'image').length;
+  if(buddy)updateBuddyActivity(buddy,turnTag,'thinking',imageCount);
   if(buddy)(content[content.length-1] as {text:string}).text+=`\n${buddyEvidenceNote(imageCount,!!tick.conversationOnly)}`;
   buddyTrace(s,'model-input',{turn:turnTag,kind:tick.kind,provider:llm.kind,model:llm.model,effort:llm.reasoningEffort??'',images:imageCount,sourceWidth:tick.detail?.current?.sourceWidth??0,sourceHeight:tick.detail?.current?.sourceHeight??0,crops:tick.detail?.current?.tiles?.length??0,frameAgeMs:Math.max(0,Date.now()-(tick.detail?.current?.capturedAt??tick.capturedAt))});
   if (buddy) noteBuddyEvent(buddy.policy, `visual:input=${hasDetail ? 'detail' : imageCount ? 'montage' : 'none'},images=${imageCount}`, Date.now());
@@ -1666,7 +1680,7 @@ async function runTurn(
     initial:first,llm,system,messages,settings:resolveWebSearchSettings(config),signal:ctrl.signal,
     onLead:async text=>{speakLead(text,first.content);await leadEmit;},
     update:state=>{if(buddy&&sessionLive(s)&&s.inflight===ctrl&&!ctrl.signal.aborted)buddy.research=state;},
-    trace:(event,data)=>{buddyTrace(s,event,data);if(buddy)noteBuddyEvent(buddy.policy,`${event}:${JSON.stringify(data)}`,Date.now());},
+    trace:(event,data)=>{buddyTrace(s,event,data);if(buddy){noteBuddyEvent(buddy.policy,`${event}:${JSON.stringify(data)}`,Date.now());if(event==='web-start')updateBuddyActivity(buddy,turnTag,'searching');}},
   }):null;
   const res = buddy ? buddyLookup?.res??first : await followUpWebLookup({
     s,
@@ -1988,6 +2002,7 @@ function emitCompanionLines(
           unsolicited: !!opts.unsolicited,
           complete,
         });
+        queueBuddyAudio(buddy,turnTag);
         if (opts.unsolicited) buddy.policy.pending = turnTag;
       } else {
         await chatStore.appendMessage(s.characterId, msg);

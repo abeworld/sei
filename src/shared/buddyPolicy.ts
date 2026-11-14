@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lookupBuddyReferences, formatBuddyReferences } from "./buddyReferences";
+import type {BuddyActivity} from './buddyActivity';
 export const BuddyProfileSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
   title: z.string().max(100),
@@ -46,6 +47,7 @@ export interface BuddyResearch {
   sources: Array<{title:string;url:string;read:boolean}>;
 }
 export interface BuddyDiagnostics {
+  activity?: BuddyActivity;
   research?: BuddyResearch;
   sessionId: string | null;
   focus: boolean;

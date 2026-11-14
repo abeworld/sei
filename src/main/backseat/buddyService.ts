@@ -11,6 +11,7 @@ import {
   type BuddyResearch,
 } from "../../shared/buddyPolicy";
 import { readBuddyConfig, writeBuddyConfig } from "./buddyStore";
+import {idleBuddyActivity,buddyActivityBusy,type BuddyActivity} from '../../shared/buddyActivity';
 export interface BuddyRuntime {
   config: BuddyConfig;
   policy: BuddyPolicyState;
@@ -20,10 +21,12 @@ export interface BuddyRuntime {
       group: string;
       unsolicited: boolean;
       complete: () => Promise<void>;
+      started?: boolean;
     }
   >;
   exposed: Set<string>;
   research: BuddyResearch;
+  activity: BuddyActivity;
   deliveryTrace?: (state:BuddyDelivery,part:string,group:string)=>void;
   cancel?: (unsolicitedOnly?:boolean) => void;
 }
@@ -40,6 +43,7 @@ export async function startBuddy(id: string): Promise<BuddyRuntime> {
     pending: new Map(),
     exposed: new Set<string>(),
     research: {status:'idle' as const,sources:[]},
+    activity: idleBuddyActivity(),
   };
   live.set(id, state);
   return state;
@@ -64,6 +68,8 @@ export async function buddySet(id: string, value: unknown) {
       for(const [id,p] of s.pending)if(!focusOnly||p.unsolicited)s.pending.delete(id);
       s.policy.pending = [...s.pending.values()].some(p=>p.unsolicited)?s.policy.pending:null;
       if(profileChanged||researchChanged)s.research={status:'idle',sources:[]};
+      if(profileChanged||researchChanged||!config.enabled)s.activity=idleBuddyActivity();
+      else if(!focusOnly||!s.activity.requested)stopBuddyActivity(s);
       noteBuddyEvent(
         s.policy,
         "settings changed: obsolete output invalidated",
@@ -91,6 +97,7 @@ export function buddyFeedback(
 export function buddyDiagnostics(id: string): BuddyDiagnostics {
   const s = live.get(id);
   return {
+    activity: s?.activity ?? idleBuddyActivity(),
     research: s?.research ?? {status:'idle',sources:[]},
     sessionId: s?.policy.sessionId ?? null,
     focus: s?.config.focus ?? false,
@@ -122,6 +129,7 @@ export async function buddyDelivery(
   const s = live.get(id);
   const p = s?.pending.get(turnId);
   if (!s || !p) return;
+  if(state==='started')p.started=true;
   if (
     p.unsolicited &&
     (state === "started" || state === "interrupted" || state === "completed") &&
@@ -133,12 +141,32 @@ export async function buddyDelivery(
   }
   noteBuddyEvent(s.policy, `delivery:${state}`, Date.now());
   s.deliveryTrace?.(state,turnId,p.group);
+  if (state !== "started") s.pending.delete(turnId);
+  if(s.activity.turn===p.group && s.activity.generation!=='interrupted' && s.activity.generation!=='failed'){
+    const remaining=[...s.pending.values()].filter(x=>x.group===p.group);
+    s.activity.audio=remaining.some(x=>x.started)?'speaking':remaining.length?'queued':state==='completed'?'complete':'interrupted';
+    s.activity.updatedAt=Date.now();
+  }
   if (state === "completed") {
-    s.pending.delete(turnId);
     if (s.config.focus && p.unsolicited) return;
     await p.complete();
-  } else if (state !== "started") s.pending.delete(turnId);
+  }
   if (!s.pending.size) s.policy.pending = null;
+}
+export function beginBuddyActivity(s:BuddyRuntime,turn:string,requested:boolean):void {
+  s.activity={...idleBuddyActivity(),turn,generation:'thinking',requested,startedAt:Date.now(),updatedAt:Date.now()};
+}
+export function updateBuddyActivity(s:BuddyRuntime,turn:string,generation:BuddyActivity['generation'],images?:number):void {
+  if(s.activity.turn!==turn||s.activity.generation==='interrupted'||s.activity.generation==='failed')return;
+  s.activity={...s.activity,generation,updatedAt:Date.now(),...(images===undefined?{}:{images})};
+}
+export function queueBuddyAudio(s:BuddyRuntime,turn:string):void {
+  if(s.activity.turn!==turn||s.activity.generation==='interrupted'||s.activity.generation==='failed')return;
+  s.activity.audio=s.activity.audio==='speaking'?'speaking':'queued';s.activity.updatedAt=Date.now();
+}
+export function stopBuddyActivity(s:BuddyRuntime,turn?:string):void {
+  if((turn&&s.activity.turn!==turn)||!buddyActivityBusy(s.activity))return;
+  s.activity={...s.activity,generation:'interrupted',audio:'interrupted',updatedAt:Date.now()};
 }
 export function reserveBuddy(s: BuddyRuntime, kind: string) {
   const now = Date.now();

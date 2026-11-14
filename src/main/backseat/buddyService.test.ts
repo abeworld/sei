@@ -14,6 +14,7 @@ import {
   buddyFocus,
   reserveBuddy,
   buddyClearDiagnostics,
+  beginBuddyActivity,updateBuddyActivity,queueBuddyAudio,stopBuddyActivity,
 } from "./buddyService";
 describe("Buddy delivery lifecycle", () => {
   beforeEach(() => {
@@ -84,5 +85,39 @@ describe("Buddy delivery lifecycle", () => {
     expect(cancel).toHaveBeenCalledWith(false);expect(s.research).toEqual({status:'idle',sources:[]});
     s.research={status:'complete',sources:[{title:'Guide',url:'https://example.com',read:true}]};
     await buddySet('buddy',{...s.config,selectedProfileId:'other'});expect(buddyDiagnostics('buddy').research?.sources).toEqual([]);
+  });
+  it('keeps a completed research lead separate from the unfinished answer',async()=>{
+    const s=await startBuddy('buddy');beginBuddyActivity(s,'turn',true);updateBuddyActivity(s,'turn','searching',5);
+    s.pending.set('lead',{group:'turn',unsolicited:false,complete:vi.fn(async()=>{})});queueBuddyAudio(s,'turn');
+    await buddyDelivery('buddy','lead','started');expect(s.activity.audio).toBe('speaking');
+    await buddyDelivery('buddy','lead','completed');expect(s.activity).toMatchObject({generation:'searching',audio:'complete',images:5});
+    s.pending.set('answer',{group:'turn',unsolicited:false,complete:vi.fn(async()=>{})});queueBuddyAudio(s,'turn');
+    updateBuddyActivity(s,'turn','complete');expect(s.activity.audio).toBe('queued');
+  });
+  it('tracks a multi-part answer through actual playback acknowledgments',async()=>{
+    const s=await startBuddy('buddy');beginBuddyActivity(s,'turn',true);updateBuddyActivity(s,'turn','complete');
+    for(const id of ['a','b'])s.pending.set(id,{group:'turn',unsolicited:false,complete:vi.fn(async()=>{})});
+    queueBuddyAudio(s,'turn');await buddyDelivery('buddy','a','started');expect(s.activity.audio).toBe('speaking');
+    await buddyDelivery('buddy','a','completed');expect(s.activity.audio).toBe('queued');
+    await buddyDelivery('buddy','b','started');await buddyDelivery('buddy','b','completed');expect(s.activity.audio).toBe('complete');
+  });
+  it('reports completed playback before waiting for transcript persistence',async()=>{
+    const s=await startBuddy('buddy');beginBuddyActivity(s,'turn',true);updateBuddyActivity(s,'turn','complete');
+    let release!:()=>void;const persisted=new Promise<void>(r=>release=r);
+    s.pending.set('part',{group:'turn',unsolicited:false,complete:()=>persisted});queueBuddyAudio(s,'turn');
+    const ack=buddyDelivery('buddy','part','completed');expect(s.activity.audio).toBe('complete');release();await ack;
+  });
+  it('ignores progress from an obsolete turn and cannot revive a stopped answer',async()=>{
+    const s=await startBuddy('buddy');beginBuddyActivity(s,'old',true);beginBuddyActivity(s,'new',true);
+    updateBuddyActivity(s,'old','searching');queueBuddyAudio(s,'old');stopBuddyActivity(s,'old');expect(s.activity.generation).toBe('thinking');
+    s.pending.set('part',{group:'new',unsolicited:false,complete:vi.fn(async()=>{})});queueBuddyAudio(s,'new');stopBuddyActivity(s);
+    await buddyDelivery('buddy','part','completed');expect(s.activity).toMatchObject({generation:'interrupted',audio:'interrupted'});
+    updateBuddyActivity(s,'new','thinking');expect(s.activity.generation).toBe('interrupted');
+  });
+  it('focus preserves a requested answer and profile edits clear its progress',async()=>{
+    const s=await startBuddy('buddy');beginBuddyActivity(s,'turn',true);await buddyFocus('buddy',true);
+    expect(s.activity.generation).toBe('thinking');
+    await buddySet('buddy',{...s.config,profiles:s.config.profiles.map(p=>({...p,version:'new'}))});
+    updateBuddyActivity(s,'turn','complete');expect(s.activity.generation).toBe('idle');
   });
 });
