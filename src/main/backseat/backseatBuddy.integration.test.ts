@@ -201,6 +201,22 @@ describe('integrated Buddy persistence and cancellation', () => {
   expect(h.contents[0].some(b=>b.type==='image')).toBe(true);
   expect(buddyDiagnostics(CH).events.some(e=>e.kind==='visual:input=montage,images=1')).toBe(true);
  });
+ it.each([
+  'All right, do you see my screen, my dude?',
+  'Do you see the rogue here?',
+  'Do you think I can kill him?',
+  "You don't see me in my screen right now?",
+  'I mean...',
+ ])('keeps available screen evidence for ordinary shared-call speech: %s',async text=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await tick('user',text);
+  expect(h.contents[0].some(b=>b.type==='image')).toBe(true);
+  expect(h.requests[0]).not.toContain('No image was attached');
+ });
+ it('routes a short tactical follow-up through the configured deeper route',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await buddySet(CH,{...await buddyGet(CH),strategyModel:'tactical-model'});
+  await tick('user','Do you think I can kill him?');
+  expect(h.routes[0]).toEqual({reasoning:'deep',model:'tactical-model'});
+ });
  it('keeps the montage fallback when a requested detail capture returns no images',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');
   await handleTick({characterId:CH,kind:'user',text:"What's my character's name?",grid:'data:image/jpeg;base64,FALLBACK',capturedAt:now,frameAges:[0],detail:{}});

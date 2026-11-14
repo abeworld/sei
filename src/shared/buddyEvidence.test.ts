@@ -8,4 +8,7 @@ describe('authoritative share/evidence context',()=>{
  it('distinguishes deliberate text follow-ups from a capture failure',()=>{
   expect(buddyEvidenceNote(0,true)).toContain('explicit text-only follow-up');expect(buddyEvidenceNote(0,true)).toContain('cannot re-read earlier images');
  });
+ it('keeps moving-target judgments tied to the current sample',()=>{
+  const note=buddyEvidenceNote(6,false);expect(note).toContain('sampled screenshots');expect(note).toContain('base the answer on the CURRENT view');expect(note).toContain('not proof it is still there');expect(note).toContain('Do not invent exact distance');
+ });
 });

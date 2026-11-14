@@ -1051,11 +1051,14 @@ export async function startCapture(
         grid = await composite();
       }
       if (!sendValid())return;
-      const visual = useBuddyStore.getState().configs[characterId]?.enabled && (!!options?.detail || buddyNeedsVisualDetail(text));
-      const referent = !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
+      const visual = !!useBuddyStore.getState().configs[characterId]?.enabled;
+      const nativeDetail = visual && (!!options?.detail || buddyNeedsVisualDetail(text));
+      const referent = nativeDetail && !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
       heldDetail = null;
       // A temporarily empty montage ring does not mean the native frame is unavailable.
-      const current = visual ? options?.detail ?? await detail(true) : null;
+      // Every ordinary Buddy question gets a fresh overview. The classifier
+      // only adds native crops; short follow-ups must not lose the screen.
+      const current = visual ? options?.detail ?? await detail(nativeDetail) : null;
       if (!sendValid()) return;
       if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
       const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;

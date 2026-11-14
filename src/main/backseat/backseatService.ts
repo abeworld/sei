@@ -1,4 +1,3 @@
-import { buddyNeedsVisualDetail } from '../../shared/buddyVisual';
 import { buddyNeedsReasoning } from '../../shared/buddyReasoning';
 import { buddyHelpGuidance, buddyPlayerContext } from '../../shared/buddyHelp';
 import { buddyEvidenceNote } from '../../shared/buddyEvidence';
@@ -1532,12 +1531,9 @@ async function runTurn(
     type: "image",
     source: { type: "base64", media_type: "image/jpeg", data },
   });
-  const visualNeeded =
-    !tick.conversationOnly && (
-    !!tick.detail ||
-    !buddy ||
-    tick.kind !== "user" ||
-    buddyNeedsVisualDetail(tick.text ?? ""));
+  // Sharing already authorizes screen context. A phrase classifier may choose
+  // native crops, but must never discard an available frame on a user turn.
+  const visualNeeded = !tick.conversationOnly;
   const hasDetail = !!buddy && !!(tick.detail?.referent || tick.detail?.current);
   const content: unknown[] = [
     ...(visualNeeded && !hasDetail && prev ? [image(strip(prev.data))] : []),

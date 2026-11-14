@@ -7,10 +7,12 @@ export const BUDDY_TILE_EDGE = 2048;
 export const BUDDY_DETAIL_MAX_TILES = 4;
 export const BUDDY_DETAIL_MAX_DATA_URL = 8_000_000;
 
-/** Cheap routing only: ordinary conversation/trivia does not need detailed pixels. */
+/** Native-crop routing only. Ordinary shared Buddy speech still gets a current overview. */
 export function buddyNeedsVisualDetail(text: string): boolean {
   if(buddyQuickIntent(text))return true;
   const question = text.trim().toLowerCase().replace(/[’‘]/g, "'");
+  if (/\b(?:do|can|could) you (?:see|watch|spot)\b|\b(?:on|in) (?:my |the )?screen\b/.test(question)) return true;
+  if (/\b(?:(?:can|could) (?:i|we)|(?:think|whether) (?:i|we) (?:can|could)) (?:kill|beat|defeat|win|survive)\b|\bam i doing (?:good|well|okay|ok)\b/.test(question)) return true;
   // An explicit request to inspect/read the shared view wins over topic words.
   if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the|my)|(?:can|could) you (?:see|read) (?:it|this|that)|(?:see|check|read) (?:it|this|that) (?:now|again))\b/.test(question)) return true;
   if (/\b(?:you can see it|can you check|could you check|check again|and now)\s*[.!?]*$/.test(question)) return true;

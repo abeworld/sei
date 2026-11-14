@@ -30,6 +30,11 @@ describe('Buddy visual question routing', () => {
     'Can you see it now?',
     'Could you check again?',
     'And now?',
+    'All right, do you see my screen, my dude?',
+    'Do you see the rogue here?',
+    'Do you think I can kill him?',
+    "You don't see me in my screen right now?",
+    'Can we win this fight?',
   ])('requests source detail for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(true));
   it.each([
     'Ask me a trivia question',
@@ -42,7 +47,7 @@ describe('Buddy visual question routing', () => {
     'Who is your favorite character?',
     'Tell me a joke about my character',
     'How can I improve my sleep?',
-  ])('does not upload detailed pixels for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(false));
+  ])('does not request extra native crops for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(false));
 });
 
 describe('Buddy detail image geometry', () => {
