@@ -1056,7 +1056,7 @@ export async function startCapture(
       const current = visual ? options?.detail ?? await detail(true) : null;
       if (!sendValid()) return;
       if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
-      const detailViews = visual ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
+      const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       const transcript = await tickTranscript();
       // 260925 act: after the flush above, the screen transcript covers the
       // utterance, so main can tell a "yes" said over the shared window's own

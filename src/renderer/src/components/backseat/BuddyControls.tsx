@@ -22,7 +22,8 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const [question, setQuestion] = useState('Inspect this view. Read the relevant labels and answer only what is supported.');
     const [helpStyle,setHelpStyle]=useState('profile');
     const [sendingFollowup,setSendingFollowup]=useState(false);
-    const requestedQuestion=helpStyle==='hint'?`Hint only: ${question}`:helpStyle==='solution'?`Full solution: ${question}`:question;
+    const styledQuestion=(body:string)=>helpStyle==='hint'?`Hint only: ${body}`:helpStyle==='solution'?`Full solution: ${body}`:body;
+    const requestedQuestion=styledQuestion(question);
     const [open, setOpen] = useState(initiallyOpen);
     const [regionRequest,setRegionRequest]=useState(0);
     const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
@@ -33,7 +34,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const inspect = async () => { const capture = backseatCapture(); if (!capture) {
         setNotice('Share a game window to inspect it. Ordinary voice conversation is still available.');
         return;
-    } try { await capture.sendUserTick(requestedQuestion); setNotice('Inspection submitted.'); } catch(e) { setNotice(String(e)); } };
+    } try { await capture.sendUserTick(styledQuestion(`Inspect this view. ${question}`)); setNotice('Inspection submitted.'); } catch(e) { setNotice(String(e)); } };
     const followup = async () => {
         const capture=backseatCapture(), voice=useVoiceStore.getState();
         if(!capture || voice.status!=='live' || voice.callCharacterId!==characterId) {setNotice('Start a live call and share before asking a text follow-up.');return;}

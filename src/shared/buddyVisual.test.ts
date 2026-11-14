@@ -10,8 +10,22 @@ describe('Buddy visual question routing', () => {
     'What would be the best quest to do after this?',
     'Can you read this tooltip?',
     'Inspect this view',
+    'Inspect this view. Tell me about the history of weapons',
     'What should I do next?',
     'What does this talent do?',
+    "What's my character's name?",
+    'Can you tell me my character name?',
+    'What is my char name?',
+    'What is the name of my toon?',
+    'What level am I?',
+    'What class am I playing?',
+    'Can you see my stats?',
+    'Read the name at the top of the character panel',
+    'Can you see this?',
+    'Who am I targeting?',
+    'Comment s’appelle mon personnage ?',
+    'Quel est le nom de mon perso ?',
+    'Quel niveau suis-je ?',
   ])('requests source detail for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(true));
   it.each([
     'Ask me a trivia question',
@@ -20,6 +34,10 @@ describe('Buddy visual question routing', () => {
     'Who invented this weapon?',
     'I had a busy day at work',
     "Let's chat",
+    "What's your name?",
+    'Who is your favorite character?',
+    'Tell me a joke about my character',
+    'How can I improve my sleep?',
   ])('does not upload detailed pixels for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(false));
 });
 
@@ -29,6 +47,13 @@ describe('Buddy detail image geometry', () => {
   });
   it('keeps referent views bounded to one overview', () => {
     expect(buddyDetailPlan(3840,2160,false)).toEqual({width:2560,height:1440,tiles:[]});
+  });
+  it('adds native text crops for a 1440p screen even when the overview is not resized',()=>{
+    const plan=buddyDetailPlan(2560,1440,true);
+    expect(plan.width).toBe(2560);expect(plan.height).toBe(1440);
+    expect(plan.tiles).toHaveLength(4);
+    expect(plan.tiles[0]).toEqual({x:0,y:0,width:1296,height:736});
+    expect(plan.tiles.some(t=>t.x<=363&&t.y<=150&&t.x+t.width>=445&&t.y+t.height>=168)).toBe(true);
   });
   it('covers a complete 4K source with overlapping native crops, not enlarged thumbnails', () => {
     const plan=buddyDetailPlan(3840,2160,true);

@@ -76,7 +76,7 @@ try {
     await page.waitForFunction(()=>window.testInspect==='Hint only: Where is copper ore?'&&window.testOptions?.conversationOnly===true&&!window.testOptions?.detail);
     await page.getByRole('combobox',{name:'Help for this question',exact:true}).selectOption('solution');
     await page.getByRole('button',{name:'Inspect view (Ctrl+Alt+I)',exact:true}).click();
-    await page.waitForFunction(()=>window.testInspect==='Full solution: Where is copper ore?');
+    await page.waitForFunction(()=>window.testInspect==='Full solution: Inspect this view. Where is copper ore?');
     await page.getByRole('button',{name:'Clear player context and goal',exact:true}).click();
     await page.waitForFunction(()=>window.testConfig.profiles.some(p=>p.title==='Offline game'&&p.playerContext===''&&p.currentGoal===''));
     await page.getByRole('button', { name: 'useful', exact: true }).click();

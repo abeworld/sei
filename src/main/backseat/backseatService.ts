@@ -1507,9 +1507,10 @@ async function runTurn(
     !buddy ||
     tick.kind !== "user" ||
     buddyNeedsVisualDetail(tick.text ?? ""));
+  const hasDetail = !!buddy && !!(tick.detail?.referent || tick.detail?.current);
   const content: unknown[] = [
-    ...(visualNeeded && !tick.detail && prev ? [image(strip(prev.data))] : []),
-    ...(visualNeeded && !tick.detail && tick.grid ? [image(strip(tick.grid))] : []),
+    ...(visualNeeded && !hasDetail && prev ? [image(strip(prev.data))] : []),
+    ...(visualNeeded && !hasDetail && tick.grid ? [image(strip(tick.grid))] : []),
     ...(buddy && tick.detail?.referent
       ? [
           {
@@ -1529,7 +1530,7 @@ async function runTurn(
         ]
       : []),
     ...(buddy && tick.detail?.current?.tiles ? tick.detail.current.tiles.flatMap((tile, i) => [
-      {type:'text', text:`${tick.detail?.current?.frozen ? "FROZEN selected snapshot" : "CURRENT"} native text crop ${i+1}: source region x=${tile.x}, y=${tile.y}, ${tile.width}x${tile.height}, at ${tile.capturedAt}. These are regions of one captured screen, not separate moments. Read tooltip/quest/item labels here; overview supplies location.`},
+      {type:'text', text:`${tick.detail?.current?.frozen ? "FROZEN selected snapshot" : "CURRENT"} native text crop ${i+1}: source region x=${tile.x}, y=${tile.y}, ${tile.width}x${tile.height}, at ${tile.capturedAt}. These are regions of one captured screen, not separate moments. Read requested character names, stats, tooltip/quest/item labels here; overview supplies location. Transcribe only what is legible; never fill missing letters from memory.`},
       image(strip(tile.dataUrl)),
     ]) : []),
     {
@@ -1537,6 +1538,8 @@ async function runTurn(
       text: tick.kind === "user" ? `${note}\n\n${tick.text ?? ""}` : note,
     },
   ];
+  const imageCount=content.filter(b => (b as {type:string}).type === 'image').length;
+  if (buddy) noteBuddyEvent(buddy.policy, `visual:input=${hasDetail ? 'detail' : imageCount ? 'montage' : 'none'},images=${imageCount}`, Date.now());
   if (buddy && tick.detail?.current) {
     const d = tick.detail.current;
     noteBuddyEvent(buddy.policy, `visual:source=${d.sourceWidth ?? d.width}x${d.sourceHeight ?? d.height},overview=${d.width}x${d.height},native-crops=${d.tiles?.length ?? 0}`, Date.now());
@@ -1593,7 +1596,7 @@ async function runTurn(
   const streamed: Anthropic.Messages.ContentBlock[] = [];
   const webSearchOffered = tools.some((t) => t.name === "web_search");
 
-  if(buddy)noteBuddyEvent(buddy.policy,`model:start image=${visualNeeded && (tick.grid || tick.detail?.current)?`age-${Math.max(0,Date.now()-tick.capturedAt)}ms`:'none'}`,Date.now());
+  if(buddy)noteBuddyEvent(buddy.policy,`model:start image=${imageCount?`age-${Math.max(0,Date.now()-(tick.detail?.current?.capturedAt??tick.detail?.referent?.capturedAt??tick.capturedAt))}ms`:'none'}`,Date.now());
   let firstText=false;
   const first = await llm.call({
     ...(buddy?{onTextDelta:()=>{if(!firstText){firstText=true;noteBuddyEvent(buddy.policy,'model:first-text',Date.now());}}}:{}),

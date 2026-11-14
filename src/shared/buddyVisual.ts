@@ -8,13 +8,16 @@ export const BUDDY_DETAIL_MAX_DATA_URL = 8_000_000;
 
 /** Cheap routing only: ordinary conversation/trivia does not need detailed pixels. */
 export function buddyNeedsVisualDetail(text: string): boolean {
-  const question = text.trim().toLowerCase();
-  if (/\b(?:trivia|historically|history of|who invented)\b/.test(question)) return false;
+  const question = text.trim().toLowerCase().replace(/[’‘]/g, "'");
+  // An explicit request to inspect/read the shared view wins over topic words.
+  if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the|my)|can you see (?:this|that))\b/.test(question)) return true;
+  if (/\b(?:trivia|jokes?|banter|favorite|favourite|historically|history of|who invented)\b/.test(question)) return false;
   if (/\b(?:what am i (?:holding|wearing|using)|which (?:of )?(?:these|those|one).*(?:equip|wear|use)|what should i do next)\b/.test(question)) return true;
-  if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the)|what(?:'s| is) this|what(?:'s| is) that|this item|this one)\b/.test(question)) return true;
+  if (/\b(?:what(?:'s| is) this|what(?:'s| is) that|this item|this one|who am i (?:targeting|playing as))\b/.test(question)) return true;
   // Include natural/non-native phrasings such as "what weapon am I having?".
-  const gameObject = /\b(?:weapon|weapons|gear|equipment|item|items|armor|armour|sword|staff|wand|bow|gun|quest|quests|objective|objectives|map|menu|label|labels|talent|talents|spell|spells|ability|abilities|buff|debuff|inventory)\b/;
-  const asksAboutObject = /\b(?:what|which|where|how|should|can you|could you|tell me|help|identify|read|equip|equipped|wearing|holding|having|do next)\b/;
+  const gameObject = /\b(?:character|characters|char|toon|player|npc|pet|nameplate|level|class|race|stats|statistics|health|mana|weapon|weapons|gear|equipment|item|items|armor|armour|sword|staff|wand|bow|gun|quest|quests|objective|objectives|map|menu|label|labels|talent|talents|spell|spells|ability|abilities|buff|debuff|inventory)\b/;
+  const asksAboutObject = /\b(?:what|which|where|how|who|should|can you|could you|tell me|help|identify|read|equip|equipped|wearing|holding|having|do next)\b/;
+  if (/\b(?:personnage|perso|niveau|classe|statistiques)\b/.test(question) && /\b(?:quel|quelle|quels|quelles|comment|combien|peux|pourrais|lis|lire|vois)\b/.test(question)) return true;
   return gameObject.test(question) && asksAboutObject.test(question);
 }
 
@@ -33,10 +36,14 @@ export function buddyDetailPlan(sourceWidth: number, sourceHeight: number, inclu
   const sw = Math.round(sourceWidth), sh = Math.round(sourceHeight);
   const scale = Math.min(1, BUDDY_DETAIL_EDGE / Math.max(sw, sh));
   const plan: BuddyDetailPlan = { width: Math.max(1, Math.round(sw * scale)), height: Math.max(1, Math.round(sh * scale)), tiles: [] };
-  if (!includeTiles || scale === 1) return plan;
-  const cols = Math.ceil(sw / BUDDY_TILE_EDGE), rows = Math.ceil(sh / BUDDY_TILE_EDGE);
+  if (!includeTiles || (sw <= BUDDY_TILE_EDGE && sh <= BUDDY_TILE_EDGE)) return plan;
+  let cols = Math.ceil(sw / BUDDY_TILE_EDGE), rows = Math.ceil(sh / BUDDY_TILE_EDGE);
   // Unsupported oversized sources keep the overview rather than silently claiming full native coverage.
   if (cols * rows > BUDDY_DETAIL_MAX_TILES) return plan;
+  // A 1440p overview can remain native yet still contain tiny HUD text.
+  // Split the other axis too so the crops isolate readable portions of it.
+  if (cols === 2 && rows === 1 && sh > BUDDY_TILE_EDGE / 2) rows = 2;
+  if (rows === 2 && cols === 1 && sw > BUDDY_TILE_EDGE / 2) cols = 2;
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
       // A small overlap makes text crossing a tile boundary readable in one crop.

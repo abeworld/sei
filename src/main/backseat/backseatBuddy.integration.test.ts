@@ -76,7 +76,7 @@ vi.mock('./backseatLog', () => ({
   NULL_BACKSEAT_LOG: { line: () => {}, close: async () => {} },
 }));
 
-import { buddyDelivery, buddyFocus, buddyGet, buddySet } from './buddyService';
+import { buddyDelivery, buddyFocus, buddyGet, buddySet, buddyDiagnostics } from './buddyService';
 import { endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
 
 const CH = 'sui';
@@ -121,6 +121,18 @@ describe('integrated Buddy persistence and cancellation', () => {
   await startBackseat(CH,'window:1:0','Game','voice');
   await handleTick({characterId:CH,kind:'user',text:'What weapon am I having?',grid:'data:image/jpeg;base64,MONTAGE',capturedAt:now,frameAges:[],detail:{current:{dataUrl:'data:image/jpeg;base64,OVERVIEW',capturedAt:now,width:2560,height:1440,sourceWidth:3840,sourceHeight:2160,tiles:[{dataUrl:'data:image/jpeg;base64,NATIVE',capturedAt:now,width:2048,height:1152,x:0,y:0}]}}});
   const serialized=JSON.stringify(h.contents[0]);expect(serialized).toContain('NATIVE');expect(serialized).toContain('CURRENT native text crop');expect(serialized).not.toContain('MONTAGE');
+ });
+ it('includes visual evidence for a character-name question instead of a text-only request',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await tick('user',"What's my character's name?");
+  expect(h.contents[0].some(b=>b.type==='image')).toBe(true);
+  expect(buddyDiagnostics(CH).events.some(e=>e.kind==='visual:input=montage,images=1')).toBe(true);
+ });
+ it('keeps the montage fallback when a requested detail capture returns no images',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await handleTick({characterId:CH,kind:'user',text:"What's my character's name?",grid:'data:image/jpeg;base64,FALLBACK',capturedAt:now,frameAges:[0],detail:{}});
+  expect(JSON.stringify(h.contents[0])).toContain('FALLBACK');
+  expect(buddyDiagnostics(CH).events.some(e=>e.kind==='visual:input=montage,images=1')).toBe(true);
  });
  it('text follow-ups omit current, previous and detailed images and game audio',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');
