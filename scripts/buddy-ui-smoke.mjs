@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const root = process.cwd();
-const mockIpc = `const config={enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={llmListModels:async()=>({models:[{id:'deliberate',label:'Deliberate model',vision:'yes'}]}),buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:cb=>{window.testShortcut=cb;return()=>{};},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[]}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{}};`;
+const mockIpc = `const config={enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={llmListModels:async()=>({models:[{id:'deliberate',label:'Deliberate model',vision:'yes'}]}),buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:cb=>{window.testShortcut=cb;return()=>{};},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[],research:window.testResearch??{status:'idle',sources:[]}}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{},openExternal:async url=>{window.testOpenedSource=url;}};`;
 const mocks = {
     '/lib/ipcClient.ts': mockIpc,
     '/lib/stores/useBackseatStore.ts': `const canvas=document.createElement('canvas');canvas.width=3840;canvas.height=2160;const ctx=canvas.getContext('2d');ctx.fillStyle='#17283e';ctx.fillRect(0,0,3840,2160);ctx.fillStyle='#fff';ctx.font='28px sans-serif';ctx.fillText('Synthetic tooltip: Copper Sword',2800,1700);const stream=canvas.captureStream(10);setInterval(()=>{ctx.fillRect(0,0,1,1);},100);const capture={stream,sendUserTick:async(text,mic,options)=>{window.testInspect=text;window.testDetail=options?.detail;window.testOptions=options;}};export const useBackseatStore=fn=>fn({sourceName:'Offline test window',sharingFor:'buddy',stream});export const backseatCapture=()=>capture;`,
@@ -77,6 +77,19 @@ try {
     await page.getByRole('combobox',{name:'Help for this question',exact:true}).selectOption('solution');
     await page.getByRole('button',{name:'Inspect view (Ctrl+Alt+I)',exact:true}).click();
     await page.waitForFunction(()=>window.testInspect==='Full solution: Inspect this view. Where is copper ore?');
+    await page.getByRole('checkbox',{name:'Look up uncertain game facts online',exact:true}).uncheck();
+    if(await page.getByRole('button',{name:'Look this up online',exact:true}).isEnabled())throw new Error('Web lookup ignored disabled setting');
+    await page.getByRole('checkbox',{name:'Look up uncertain game facts online',exact:true}).check();
+    await page.getByRole('button',{name:'Look this up online',exact:true}).click();
+    await page.waitForFunction(()=>window.testInspect==='Look this up online: Full solution: Where is copper ore?'&&window.testOptions?.conversationOnly===true);
+    await page.evaluate(()=>{window.testResearch={status:'complete',sources:[{title:'Example guide',url:'https://example.com/guide',read:true}]};});
+    await page.getByRole('link',{name:'Example guide',exact:true}).click();
+    await page.waitForFunction(()=>window.testOpenedSource==='https://example.com/guide');
+    await page.evaluate(()=>{const old=URL.createObjectURL;URL.createObjectURL=blob=>{void blob.text().then(text=>window.testExport=text);return old(blob);};const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download!=='buddy-feedback.json')click.call(this);};});
+    await page.getByRole('button',{name:'Export feedback',exact:true}).click();
+    await page.waitForFunction(()=>!!window.testExport);
+    const feedback=await page.evaluate(()=>JSON.parse(window.testExport));
+    if(feedback.diagnostic.research||JSON.stringify(feedback).includes('example.com'))throw new Error('Research source data leaked into feedback export');
     await page.getByRole('button',{name:'Clear player context and goal',exact:true}).click();
     await page.waitForFunction(()=>window.testConfig.profiles.some(p=>p.title==='Offline game'&&p.playerContext===''&&p.currentGoal===''));
     await page.getByRole('button', { name: 'useful', exact: true }).click();
