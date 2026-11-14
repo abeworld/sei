@@ -1042,21 +1042,21 @@ export async function startCapture(
         grid = await composite();
       }
       if (!sendValid())return;
+      const visual = useBuddyStore.getState().configs[characterId]?.enabled && (!!options?.detail || buddyNeedsVisualDetail(text));
+      const referent = !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
+      heldDetail = null;
+      // A temporarily empty montage ring does not mean the native frame is unavailable.
+      const current = visual ? options?.detail ?? await detail(true) : null;
+      if (!sendValid()) return;
+      if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
+      const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       if (!grid) {
-        heldDetail=null;
-        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:options?.detail?.capturedAt??Date.now(),text,frameAges:[],...(options?.detail?{detail:{current:options.detail},awaitOutcome:true}:{captureUnavailable:true})});
+        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(options?.detail?{awaitOutcome:true}:{})});
         if(options?.detail && outcome!=='spoke') throw new Error(`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`);
         return;
       }
       // What the game said around the moment they reacted to — the flush
       // window reaches back far enough to cover a held grid's span.
-      const visual = useBuddyStore.getState().configs[characterId]?.enabled && (!!options?.detail || buddyNeedsVisualDetail(text));
-      const referent = !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
-      heldDetail = null;
-      const current = visual ? options?.detail ?? await detail(true) : null;
-      if (!sendValid()) return;
-      if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
-      const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       const transcript = await tickTranscript();
       // 260925 act: after the flush above, the screen transcript covers the
       // utterance, so main can tell a "yes" said over the shared window's own

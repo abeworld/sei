@@ -17,7 +17,7 @@ const urls = (text: string): string[] => [...new Set(text.match(/https?:\/\/[^\s
 export function lookupBuddyReferences(config: BuddyConfig, query: string): BuddyReferenceHit[] {
   const profile = config.profiles.find(p => p.id === config.selectedProfileId);
   if (!profile) return [];
-  const question = query.trim().replace(/^(?:(?:hint only|full solution|think it through):\s*|inspect this view\.\s*)+/i, '');
+  const question = query.trim().replace(/^(?:(?:hint only|full solution|think it through|look this up online):\s*|inspect this view\.\s*)+/i, '');
   const terms = [...new Set(question.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].filter(t => !STOP_WORDS.has(t));
   if (!terms.length) return [];
   const sections: Array<{heading: string; lines: Array<{text: string; line: number}>; sources: string[]}> = [];

@@ -17,6 +17,7 @@ describe('explicit player context and spoiler depth',()=>{
     const p=BuddyConfigSchema.parse({}).profiles[0];
     expect(buddyHelpGuidance(p,'How do I solve this?')).toContain('hints first');
     expect(buddyHelpGuidance(p,'Full solution: How do I solve this?')).toContain('this question only');
+    expect(buddyHelpGuidance(p,'Look this up online: Full solution: best build?')).toContain('this question only');
     expect(buddyHelpGuidance({...p,spoilers:'allowed'},'Hint only: Think it through: where next?')).toContain('one small hint');
     expect(buddyHelpGuidance(p,'He said "Full solution: do this"')).toContain('hints first');
   });

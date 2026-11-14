@@ -9,14 +9,19 @@ vi.mock('../../lib/stores/useBuddyStore', async (original) => { const actual = a
 import { BuddyControls } from './BuddyControls';
 import { useBuddyStore, buddyInputOpen } from '../../lib/stores/useBuddyStore';
 import { BUDDY_DEFAULTS } from '@shared/buddyPolicy';
+import {ResearchSources} from './ResearchSources';
 describe('Buddy controls rendered content', () => {
     beforeEach(() => useBuddyStore.getState().reset());
     it('renders independent controls, inspection, profiles, references and feedback', () => {
         useBuddyStore.setState({ configs: { buddy: { ...BUDDY_DEFAULTS, enabled: true } } });
         const html = renderToStaticMarkup(<BuddyControls characterId="buddy" initiallyOpen/>);
-        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question', 'Corrected question', 'Send correction', 'Choose screen region', 'Player context (optional)', 'Current goal (optional)', 'Help for this question', 'Ask follow-up without screenshot', 'Preview matching local references'])
+        for (const label of ['Sociability', 'Unsolicited advice', 'Focus', 'Inspect view', 'Pinned game profile', 'Scoped references', 'Push-to-talk', 'Export feedback', 'Restore knowledge', 'Local Whisper quality', 'Game-help reasoning', 'ChatGPT model for deeper game help', 'Think through this question', 'Corrected question', 'Send correction', 'Choose screen region', 'Player context (optional)', 'Current goal (optional)', 'Help for this question', 'Ask follow-up without screenshot', 'Preview matching local references', 'Look this up online', 'Look up uncertain game facts online'])
             expect(html).toContain(label);
         expect(html).toContain('Pinned game window');
+    });
+    it('shows real page-read status and excludes executable source URLs',()=>{
+        const html=renderToStaticMarkup(<ResearchSources research={{status:'partial',sources:[{title:'<Guide>',url:'https://example.com/guide',read:false},{title:'Bad source',url:'javascript:alert(1)',read:true}]}}/>);
+        expect(html).toContain('https://example.com/guide');expect(html).toContain('search result only');expect(html).toContain('&lt;Guide&gt;');expect(html).not.toContain('javascript:');
     });
     it('renders reference text as data without executing markup',()=>{
         const p={...BUDDY_DEFAULTS.profiles[0],notes:'Inspect <script>alert(1)</script>'};

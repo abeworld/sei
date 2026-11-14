@@ -10,7 +10,8 @@ export const BUDDY_DETAIL_MAX_DATA_URL = 8_000_000;
 export function buddyNeedsVisualDetail(text: string): boolean {
   const question = text.trim().toLowerCase().replace(/[’‘]/g, "'");
   // An explicit request to inspect/read the shared view wins over topic words.
-  if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the|my)|can you see (?:this|that))\b/.test(question)) return true;
+  if (/\b(?:inspect|look at|on (?:my |the )?screen|tooltip|inventory|quest log|read (?:this|that|the|my)|(?:can|could) you (?:see|read) (?:it|this|that)|(?:see|check|read) (?:it|this|that) (?:now|again))\b/.test(question)) return true;
+  if (/\b(?:you can see it|can you check|could you check|check again|and now)\s*[.!?]*$/.test(question)) return true;
   if (/\b(?:trivia|jokes?|banter|favorite|favourite|historically|history of|who invented)\b/.test(question)) return false;
   if (/\b(?:what am i (?:holding|wearing|using)|which (?:of )?(?:these|those|one).*(?:equip|wear|use)|what should i do next)\b/.test(question)) return true;
   if (/\b(?:what(?:'s| is) this|what(?:'s| is) that|this item|this one|who am i (?:targeting|playing as))\b/.test(question)) return true;

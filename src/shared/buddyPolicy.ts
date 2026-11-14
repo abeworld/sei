@@ -11,6 +11,7 @@ export const BuddyProfileSchema = z.object({
 });
 export const BuddyConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  webLookup: z.boolean().default(true),
   localWhisperQuality: z.enum(["fast", "balanced", "accurate"]).default("balanced"),
   strategyReasoning: z.enum(["adaptive", "standard"]).default("adaptive"),
   strategyModel: z.string().max(120).default(""),
@@ -40,7 +41,12 @@ export type BuddyConfig = z.infer<typeof BuddyConfigSchema>;
 export type BuddyProfile = z.infer<typeof BuddyProfileSchema>;
 export type BuddyDelivery =
   "started" | "completed" | "interrupted" | "discarded";
+export interface BuddyResearch {
+  status: 'idle' | 'searching' | 'complete' | 'partial' | 'failed';
+  sources: Array<{title:string;url:string;read:boolean}>;
+}
 export interface BuddyDiagnostics {
+  research?: BuddyResearch;
   sessionId: string | null;
   focus: boolean;
   attempts: number;

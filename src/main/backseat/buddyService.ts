@@ -8,6 +8,7 @@ import {
   type BuddyPolicyState,
   type BuddyDiagnostics,
   type BuddyDelivery,
+  type BuddyResearch,
 } from "../../shared/buddyPolicy";
 import { readBuddyConfig, writeBuddyConfig } from "./buddyStore";
 export interface BuddyRuntime {
@@ -22,6 +23,8 @@ export interface BuddyRuntime {
     }
   >;
   exposed: Set<string>;
+  research: BuddyResearch;
+  deliveryTrace?: (state:BuddyDelivery,part:string,group:string)=>void;
   cancel?: (unsolicitedOnly?:boolean) => void;
 }
 const live = new Map<string, BuddyRuntime>();
@@ -36,6 +39,7 @@ export async function startBuddy(id: string): Promise<BuddyRuntime> {
     policy: newBuddyPolicy(Date.now(), randomUUID()),
     pending: new Map(),
     exposed: new Set<string>(),
+    research: {status:'idle' as const,sources:[]},
   };
   live.set(id, state);
   return state;
@@ -53,11 +57,13 @@ export async function buddySet(id: string, value: unknown) {
     const old = s.config;
     s.config = config;
     const profileChanged=old.selectedProfileId!==config.selectedProfileId || JSON.stringify(old.profiles.find(p=>p.id===old.selectedProfileId))!==JSON.stringify(config.profiles.find(p=>p.id===config.selectedProfileId));
-    if(profileChanged || old.focus!==config.focus || old.enabled!==config.enabled){
-      const focusOnly=!profileChanged && old.enabled===config.enabled;
+    const researchChanged=old.webLookup!==config.webLookup;
+    if(profileChanged || researchChanged || old.focus!==config.focus || old.enabled!==config.enabled){
+      const focusOnly=!profileChanged && !researchChanged && old.enabled===config.enabled;
       s.cancel?.(focusOnly);
       for(const [id,p] of s.pending)if(!focusOnly||p.unsolicited)s.pending.delete(id);
       s.policy.pending = [...s.pending.values()].some(p=>p.unsolicited)?s.policy.pending:null;
+      if(profileChanged||researchChanged)s.research={status:'idle',sources:[]};
       noteBuddyEvent(
         s.policy,
         "settings changed: obsolete output invalidated",
@@ -85,6 +91,7 @@ export function buddyFeedback(
 export function buddyDiagnostics(id: string): BuddyDiagnostics {
   const s = live.get(id);
   return {
+    research: s?.research ?? {status:'idle',sources:[]},
     sessionId: s?.policy.sessionId ?? null,
     focus: s?.config.focus ?? false,
     attempts: s?.policy.totalAttempts ?? 0,
@@ -125,6 +132,7 @@ export async function buddyDelivery(
     s.policy.unanswered++;
   }
   noteBuddyEvent(s.policy, `delivery:${state}`, Date.now());
+  s.deliveryTrace?.(state,turnId,p.group);
   if (state === "completed") {
     s.pending.delete(turnId);
     if (s.config.focus && p.unsolicited) return;
@@ -151,6 +159,7 @@ export function buddyClearDiagnostics(id: string): void {
   const s = live.get(id);
   if (s) {
     s.policy.events = [];
+    s.research={status:'idle',sources:[]};
     s.policy.lastReason = "diagnostics cleared";
   }
 }

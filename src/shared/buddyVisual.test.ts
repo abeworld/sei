@@ -26,6 +26,10 @@ describe('Buddy visual question routing', () => {
     'Comment s’appelle mon personnage ?',
     'Quel est le nom de mon perso ?',
     'Quel niveau suis-je ?',
+    'I think right now you can see it. Can you check?',
+    'Can you see it now?',
+    'Could you check again?',
+    'And now?',
   ])('requests source detail for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(true));
   it.each([
     'Ask me a trivia question',

@@ -2,8 +2,9 @@ import type { BuddyProfile } from './buddyPolicy';
 
 /** Only explicit per-question prefixes bypass the saved spoiler preference. */
 export function buddyHelpGuidance(profile: BuddyProfile | undefined, question: string): string {
-  const hint = /^hint only:\s*\S/i.test(question.trim());
-  const solution = /^full solution:\s*\S/i.test(question.trim());
+  const request=question.trim().replace(/^look this up online:\s*/i,'');
+  const hint = /^hint only:\s*\S/i.test(request);
+  const solution = /^full solution:\s*\S/i.test(request);
   if (hint) return 'For this question give one small hint or prerequisite, without revealing the solution or later story events. Offer a further hint only if asked.';
   if (solution) return 'The user explicitly requested a full solution for this question only. Give actionable steps when supported, without unrelated story spoilers. This does not change the saved spoiler preference.';
   return profile?.spoilers === 'allowed'

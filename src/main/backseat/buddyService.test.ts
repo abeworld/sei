@@ -78,4 +78,11 @@ describe("Buddy delivery lifecycle", () => {
     expect(buddyDiagnostics("buddy").attempts).toBe(1);
     expect(buddyDiagnostics("buddy").usage).toBe("unknown");
   });
+  it('cancels research on disable and clears sources on profile changes',async()=>{
+    const s=await startBuddy('buddy');s.research={status:'searching',sources:[{title:'Guide',url:'https://example.com',read:false}]};
+    const cancel=vi.fn();s.cancel=cancel;await buddySet('buddy',{...s.config,webLookup:false});
+    expect(cancel).toHaveBeenCalledWith(false);expect(s.research).toEqual({status:'idle',sources:[]});
+    s.research={status:'complete',sources:[{title:'Guide',url:'https://example.com',read:true}]};
+    await buddySet('buddy',{...s.config,selectedProfileId:'other'});expect(buddyDiagnostics('buddy').research?.sources).toEqual([]);
+  });
 });

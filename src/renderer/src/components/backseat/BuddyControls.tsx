@@ -1,13 +1,14 @@
 import {TranscriptCorrection} from './TranscriptCorrection';
 import {InspectionRegion} from './InspectionRegion';
 import {ReferencePreview} from './ReferencePreview';
+import {ResearchSources} from './ResearchSources';
 import React, { useEffect, useState } from 'react';
 import { sei } from '../../lib/ipcClient';
 import { useBuddyStore } from '../../lib/stores/useBuddyStore';
 import { useBackseatStore, backseatCapture } from '../../lib/stores/useBackseatStore';
 import { useVoiceStore } from '../../lib/stores/useVoiceStore';
 import { useUiStore } from '../../lib/stores/useUiStore';
-import { BUDDY_DEFAULTS, type BuddyConfig, type BuddyDiagnostics } from '@shared/buddyPolicy';
+import { BUDDY_DEFAULTS, type BuddyConfig, type BuddyDiagnostics, type BuddyResearch } from '@shared/buddyPolicy';
 export function BuddyControls({ characterId, initiallyOpen = false }: {
     characterId: string;
     initiallyOpen?: boolean;
@@ -25,6 +26,11 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const styledQuestion=(body:string)=>helpStyle==='hint'?`Hint only: ${body}`:helpStyle==='solution'?`Full solution: ${body}`:body;
     const requestedQuestion=styledQuestion(question);
     const [open, setOpen] = useState(initiallyOpen);
+    const [research,setResearch]=useState<BuddyResearch>();
+    useEffect(()=>{if(!open)return;let active=true;setResearch(undefined);
+      const refresh=()=>void sei.buddyDiagnostics(characterId).then(d=>{if(active)setResearch(d.research);}).catch(()=>{});
+      refresh();const timer=setInterval(refresh,1500);return()=>{active=false;clearInterval(timer);};
+    },[open,characterId]);
     const [regionRequest,setRegionRequest]=useState(0);
     const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
     useEffect(() => { void sei.llmListModels?.('chatgpt').then(r => setModels(r.models.filter(m=>m.vision !== 'no'))).catch(()=>{}); }, []);
@@ -35,12 +41,12 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
         setNotice('Share a game window to inspect it. Ordinary voice conversation is still available.');
         return;
     } try { await capture.sendUserTick(styledQuestion(`Inspect this view. ${question}`)); setNotice('Inspection submitted.'); } catch(e) { setNotice(String(e)); } };
-    const followup = async () => {
+    const followup = async (online=false) => {
         const capture=backseatCapture(), voice=useVoiceStore.getState();
         if(!capture || voice.status!=='live' || voice.callCharacterId!==characterId) {setNotice('Start a live call and share before asking a text follow-up.');return;}
         if(!question.trim() || sendingFollowup)return;
         setSendingFollowup(true);
-        try {await capture.sendUserTick(requestedQuestion,undefined,{conversationOnly:true});setNotice('Text follow-up answered without a new screenshot or game audio.');}
+        try {await capture.sendUserTick(online?`Look this up online: ${requestedQuestion}`:requestedQuestion,undefined,{conversationOnly:true});setNotice('Response generated without a new screenshot or game audio.');}
         catch(e){setNotice(String(e));}
         finally{setSendingFollowup(false);}
     };
@@ -60,7 +66,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const profile = c.profiles.find(p => p.id === c.selectedProfileId) ?? c.profiles[0];
     const updateProfile = (patch: Partial<NonNullable<typeof profile>>) => { if (profile)
         save({ profiles: c.profiles.map(p => p.id === profile.id ? { ...p, ...patch } : p) }); };
-    const exportFeedback = async () => { const diagnostic = await sei.buddyDiagnostics(characterId); const blob = new Blob([JSON.stringify({ version: 1, diagnostic, preferences: { sociability: c.sociability, advice: c.advice, focus: c.focus } }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = 'buddy-feedback.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Export contains diagnostic metadata only; no screenshots, transcript, notes or credentials.'); };
+    const exportFeedback = async () => { const {research:_research,...diagnostic} = await sei.buddyDiagnostics(characterId); const blob = new Blob([JSON.stringify({ version: 1, diagnostic, preferences: { sociability: c.sociability, advice: c.advice, focus: c.focus } }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = 'buddy-feedback.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Export contains diagnostic metadata only; no screenshots, transcript, notes, research sources or credentials.'); };
     const label: React.CSSProperties = { display: 'grid', gap: 4, margin: '8px 0' };
     const control: React.CSSProperties = { padding: 6, color: 'inherit', background: '#252a36', border: '1px solid #687080', borderRadius: 5 };
     return <aside aria-label="Buddy companion controls" style={{ position: 'absolute', right: 16, top: 64, zIndex: 25, maxWidth: 380, width: 'calc(100% - 32px)', color: '#f5f5fa', fontSize: 13 }}>
@@ -76,6 +82,10 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <button style={control} onClick={() => void inspect()}>Inspect view (Ctrl+Alt+I)</button>
  <button style={control} onClick={()=>void backseatCapture()?.sendUserTick(`${helpStyle==='hint'?'Hint only: ':helpStyle==='solution'?'Full solution: ':''}Think it through: ${question}`).catch(e=>setNotice(String(e)))}>Think through this question</button>
  <button style={control} disabled={!c.enabled || !question.trim() || sendingFollowup} onClick={()=>void followup()}>{sendingFollowup?'Answering follow-up…':'Ask follow-up without screenshot'}</button>
+ <label style={label}><span><input type="checkbox" checked={c.webLookup!==false} onChange={e=>save({webLookup:e.target.checked})}/> Look up uncertain game facts online</span></label>
+ <button style={control} disabled={!c.enabled || c.webLookup===false || !question.trim() || sendingFollowup} onClick={()=>void followup(true)}>Look this up online</button>
+ <ResearchSources research={research}/>
+ <p>Uses your Search settings and extra model allowance for direct questions. Research can take about a minute. Pin the game version for relevant advice.</p>
  <p>Text follow-ups use the conversation, not a fresh view. Inspect again when visible details matter.</p>
  <InspectionRegion characterId={characterId} question={requestedQuestion} request={regionRequest} onRequestConsumed={()=>setRegionRequest(0)}/>
  <label style={label}>Sociability<select style={control} value={c.sociability} onChange={e => save({ sociability: e.target.value as BuddyConfig['sociability'] })}><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="chatty">Chatty</option></select></label>

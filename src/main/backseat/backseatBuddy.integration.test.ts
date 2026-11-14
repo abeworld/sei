@@ -21,11 +21,16 @@ const h = vi.hoisted(() => ({
   replies: [] as string[],
   contents: [] as Array<Array<{type:string; text?:string}>>,
   routes: [] as unknown[],
+  fullRequests: [] as Array<{tools?:Array<{name:string}>;toolChoice?:unknown}>,
+  rawReplies: [] as Array<{content:unknown[]}>,
+  webRuns: [] as string[],
+  timeline: [] as string[],
+  logs: [] as string[],
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' } }));
 vi.mock('../analytics', () => ({ capture: () => {}, captureSurfaceError: () => {}, surfaceErrorClass: () => 'x' }));
-vi.mock('./buddyStore', () => ({ readBuddyConfig: async () => ({enabled:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]}), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
+vi.mock('./buddyStore', () => ({ readBuddyConfig: async () => ({enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]}), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
 vi.mock('../paths', () => ({ paths: { memoryDir: () => '/nonexistent/sei-test-memory' } }));
 vi.mock('../configStore', () => ({ loadConfig: async () => ({}) }));
 vi.mock('../characterStore', () => ({
@@ -38,6 +43,7 @@ vi.mock('../llm', () => ({
     kind: 'anthropic',
     model: 'test',
     call: async (req: { messages: Array<{ content: Array<{ type: string; text?: string }> }> }) => {
+      h.fullRequests.push(req as typeof h.fullRequests[number]);
       const last = req.messages[req.messages.length - 1];
       const text = last.content.find((b) => b.type === 'text')?.text ?? '';
       const kind = /saying this/.test(text) ? 'user' : 'screen';
@@ -45,6 +51,7 @@ vi.mock('../llm', () => ({
       h.requests.push(text);
       h.contents.push(last.content);
       const gate=h.modelGate;h.modelGate=null;if(gate)await gate.promise;
+      const raw=h.rawReplies.shift();if(raw)return {...raw,usage:{},stopReason:'end_turn'};
       return { content: [{ type: 'text', text: h.replies.shift() ?? `${kind} line` }], usage: {}, stopReason: 'end_turn' };
     },
   }); },
@@ -72,9 +79,12 @@ vi.mock('../chat/chatStore', () => ({
   },
 }));
 vi.mock('./backseatLog', () => ({
-  createBackseatLog: async () => ({ line: () => {}, close: async () => {} }),
+  createBackseatLog: async () => ({ line: (text:string) => h.logs.push(text), close: async () => {} }),
   NULL_BACKSEAT_LOG: { line: () => {}, close: async () => {} },
 }));
+vi.mock('../../bot/web/webTools.js',async original=>{const actual=await original<typeof import('../../bot/web/webTools.js')>();return {...actual,createWebSession:()=>{
+ const refs=new Map();return {refs,beginTurn(){},runTool:async(name:string)=>{h.webRuns.push(name);h.timeline.push(`web:${name}`);if(name==='search')refs.set('a',{url:'https://example.com/wrath',title:'Wrath guide'});return {content:'A source about this exact edition.',is_error:false};}};
+}};});
 
 import { buddyDelivery, buddyFocus, buddyGet, buddySet, buddyDiagnostics } from './buddyService';
 import { endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
@@ -106,8 +116,8 @@ function hold(): void {
 describe('integrated Buddy persistence and cancellation', () => {
  beforeEach(() => {
   vi.useFakeTimers({toFake:['Date']}); now+=100000;vi.setSystemTime(now);
-  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.modelGate=null;
-  initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
+  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.modelGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];
+  initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.timeline.push(`said:${m.text}`);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
  afterEach(async()=>{h.appendGate?.release();await endBackseat(CH);vi.useRealTimers();});
  it('strategy routes once to deeper reasoning but trivia stays normal',async()=>{
@@ -116,6 +126,40 @@ describe('integrated Buddy persistence and cancellation', () => {
   expect(h.routes[0]).toMatchObject({reasoning:'deep'});
   await tick('user','Ask me a trivia question');
   expect(h.routes[1]).toEqual({});
+ });
+ it('researches with a spoken lead, read-only tools and actual source metadata',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  h.rawReplies.push(
+   {content:[{type:'text',text:'Let me check that.'},{type:'tool_use',id:'s1',name:'search',input:{query:'WoW 3.3.5 hunter solo specialization'}}]},
+   {content:[{type:'tool_use',id:'v1',name:'visit',input:{ref:'a'}}]},
+   {content:[{type:'text',text:'For that edition and mode, this guide suggests BM.'}]},
+  );
+  await tick('user','Look this up online: best hunter specialization for solo Wrath');
+  expect(h.webRuns).toEqual(['search','visit']);expect(h.said).toEqual(['Let me check that.','For that edition and mode, this guide suggests BM.']);
+  expect(h.timeline.indexOf('said:Let me check that.')).toBeLessThan(h.timeline.indexOf('web:search'));
+  expect(h.fullRequests[0].tools?.map(t=>t.name)).toEqual(['search','visit']);expect(h.fullRequests[0].toolChoice).toEqual({type:'tool',name:'search'});
+  expect(buddyDiagnostics(CH).research).toMatchObject({status:'complete',sources:[{url:'https://example.com/wrath',read:true}]});
+  expect(h.logs.join('\n')).not.toContain('WoW 3.3.5 hunter');expect(h.logs.join('\n')).toContain('web-end');
+ });
+ it('never researches automatically or when web lookup is disabled',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  h.rawReplies.push({content:[{type:'tool_use',id:'s1',name:'search',input:{query:'uninvited'}}]});
+  await tick('start');expect(h.fullRequests[0].tools).toEqual([]);expect(h.webRuns).toEqual([]);
+  const c=await buddyGet(CH);await buddySet(CH,{...c,webLookup:false});
+  await tick('user','Search the web for a guide');expect(h.fullRequests[1].tools).toEqual([]);expect(h.webRuns).toEqual([]);
+ });
+ it('a newer Buddy question supersedes an older requested answer',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');let release!:()=>void;
+  h.modelGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  const old=tick('user','old question');await flush();await tick('user','answer this instead');release();expect(await old).toBe('aborted');
+  expect(h.calls).toHaveLength(2);expect(h.said).toHaveLength(1);
+ });
+ it('distinguishes missing images from stopped sharing and records structural delivery evidence',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await handleTick({characterId:CH,kind:'user',text:'private-example-42',grid:'',capturedAt:now,frameAges:[],captureUnavailable:true});
+  expect(h.requests[0]).toContain('active screen-sharing session');expect(h.requests[0]).toContain('No image was attached');
+  await buddyDelivery(CH,h.speech[0].id,'completed');const log=h.logs.join('\n');
+  expect(log).toContain('model-input');expect(log).toContain('delivery');expect(log).toContain('"images":0');expect(log).not.toContain('private-example-42');
  });
  it('native detail crops reach the model without a low-resolution montage',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');

@@ -22,6 +22,7 @@ describe('scoped local reference provenance',()=>{
     expect(lookupBuddyReferences(c,'copper copper copper')).toEqual(lookupBuddyReferences(c,'copper'));
     expect(lookupBuddyReferences(c,'Full solution: Think it through: copper')).toEqual(lookupBuddyReferences(c,'copper'));
     expect(lookupBuddyReferences(c,'Hint only: Inspect this view. copper')).toEqual(lookupBuddyReferences(c,'copper'));
+    expect(lookupBuddyReferences(c,'Look this up online: Full solution: copper')).toEqual(lookupBuddyReferences(c,'copper'));
     c.selectedProfileId='missing';expect(lookupBuddyReferences(c,'copper')).toEqual([]);
   });
   it('bounds text and provenance together and preserves raw quoted data',()=>{
