@@ -7,9 +7,9 @@ import path from 'node:path';
 const root = process.cwd();
 const mockIpc = `const config={enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]};let listener;export const sei={llmListModels:async()=>({models:[{id:'deliberate',label:'Deliberate model',vision:'yes'}]}),buddyGet:async()=>config,buddySet:async(_id,c)=>{Object.assign(config,c);window.testConfig=config;return config;},buddyFocus:async(_id,focus)=>{config.focus=focus;listener?.('buddy',{...config});},onBuddyConfig:cb=>{listener=cb;return()=>{};},onBuddyShortcut:cb=>{window.testShortcut=cb;return()=>{};},buddyDiagnostics:async()=>({sessionId:'test',focus:config.focus,attempts:0,exposures:0,availability:'unknown',provider:'mock',model:'mock',usage:'unknown',lastReason:'offline test',events:[],research:window.testResearch??{status:'idle',sources:[]}}),buddyClearDiagnostics:async()=>{},buddyFeedback:async(_id,v)=>{window.testFeedback=v;},knowledgeRestoreCompaction:async()=>{},openExternal:async url=>{window.testOpenedSource=url;}};`;
 const mocks = {
-    '/lib/ipcClient.ts': mockIpc,
+    '/lib/ipcClient.ts': mockIpc+`\nconst getDiagnostic=sei.buddyDiagnostics;sei.buddyDiagnostics=async(...args)=>({...await getDiagnostic(...args),activity:window.testActivity});`,
     '/lib/stores/useBackseatStore.ts': `const canvas=document.createElement('canvas');canvas.width=3840;canvas.height=2160;const ctx=canvas.getContext('2d');ctx.fillStyle='#17283e';ctx.fillRect(0,0,3840,2160);ctx.fillStyle='#fff';ctx.font='28px sans-serif';ctx.fillText('Synthetic tooltip: Copper Sword',2800,1700);const stream=canvas.captureStream(10);setInterval(()=>{ctx.fillRect(0,0,1,1);},100);const capture={stream,sendUserTick:async(text,mic,options)=>{window.testInspect=text;window.testDetail=options?.detail;window.testOptions=options;}};export const useBackseatStore=fn=>fn({sourceName:'Offline test window',sharingFor:'buddy',stream});export const backseatCapture=()=>capture;`,
-    '/lib/stores/useVoiceStore.ts': `import {create} from 'zustand';export const useVoiceStore=create(()=>({status:'live',callCharacterId:'buddy',lastHeard:'Which axe am I using?',transcriptionNotice:'',interrupt:()=>{},sendCorrectedTranscript:(text,original)=>{window.testCorrection={text,original};}}));`,
+    '/lib/stores/useVoiceStore.ts': `import {create} from 'zustand';export const useVoiceStore=create(()=>({status:'live',callCharacterId:'buddy',lastHeard:'Which axe am I using?',transcriptionNotice:'',interrupt:()=>{window.testStopped=true;if(window.testActivity)window.testActivity={...window.testActivity,generation:'interrupted',audio:'interrupted'};},sendCorrectedTranscript:(text,original)=>{window.testCorrection={text,original};}}));`,
     '/lib/stores/useUiStore.ts': `export const useUiStore=fn=>fn({callMuted:false,callDeafened:false});`,
 };
 const server = await createServer({ configFile: false, root: path.join(root, 'src/renderer'), resolve: { alias: { '@shared': path.join(root, 'src/shared') } }, plugins: [{ name: 'buddy-offline-fixture', enforce: 'pre', resolveId(id) { if (id === '/__buddy-entry.tsx')
@@ -34,6 +34,28 @@ try {
     await page.getByRole('combobox', {name:'Game-help reasoning',exact:true}).selectOption('adaptive');
     await page.getByRole('combobox', {name:'ChatGPT model for deeper game help',exact:true}).selectOption('deliberate');
     await page.waitForFunction(()=>window.testConfig?.strategyModel==='deliberate');
+    const beforeReuse=await page.evaluate(()=>window.testInspect);
+    await page.getByRole('button',{name:'Reuse last voice question',exact:true}).click();
+    if(await page.getByRole('textbox',{name:'Inspection question',exact:true}).inputValue()!=='Which axe am I using?')throw new Error('Voice question was not loaded into the editable field');
+    if(await page.evaluate(()=>window.testInspect)!==beforeReuse)throw new Error('Reusing a question unexpectedly sent a request');
+    await page.evaluate(()=>{window.testActivity={turn:'ui-turn',generation:'searching',audio:'complete',requested:true,images:5,startedAt:Date.now()-20_000,updatedAt:Date.now()};});
+    await page.getByText('Checking online',{exact:true}).waitFor();
+    await page.locator('aside > button').click();
+    await page.getByText('Still waiting. You can stop the request; nothing will retry automatically.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Stop answer',exact:true}).click();
+    await page.waitForFunction(()=>window.testStopped===true);
+    await page.getByText('Answer stopped',{exact:true}).waitFor();
+    await page.locator('aside > button').click();
+    await page.evaluate(async()=>{const {beginBuddyQuestion}=await import('/src/lib/stores/useBuddyStore.ts');window.testPendingQuestion=beginBuddyQuestion('buddy');});
+    await page.getByText('Preparing your question',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Stop answer',exact:true}).click();
+    await page.waitForFunction(()=>window.testPendingQuestion.valid()===false);
+    await page.evaluate(()=>{window.testPendingQuestion.finish();window.testActivity={...window.testActivity,generation:'complete',audio:'queued'};});
+    await page.getByText('Preparing voice',{exact:true}).waitFor();
+    await page.evaluate(()=>{window.testActivity={...window.testActivity,audio:'speaking'};});
+    await page.getByText('Speaking',{exact:true}).waitFor();
+    await page.evaluate(()=>{window.testActivity={...window.testActivity,audio:'complete'};});
+    await page.getByText('Answer finished',{exact:true}).waitFor();
     await page.getByRole('button', {name:'Think through this question',exact:true}).click();
     await page.waitForFunction(()=>window.testInspect?.startsWith('Think it through:'));
     await page.getByRole('checkbox', { name: /Push-to-talk/ }).check();
@@ -100,7 +122,7 @@ try {
     await page.getByText('Diagnostic metadata deleted.', { exact: true }).waitFor();
     await page.locator('aside > div').evaluate(el => {el.scrollTop = 0;});
     await page.screenshot({ path: path.join(root, 'docs/buddy-v1-controls-smoke.png') });
-    console.log('PASS: real Electron controls: focus, correction, native region pixels, profile invalidation, PTT, manual context/goal edit and clear, scoped source preview, hint/solution selection, screenshot-free follow-up, feedback and diagnostics. Synthetic stream/mocked IPC only.');
+    console.log('PASS: real Electron controls: work/playback progress while collapsed, slow-answer notice, stop-before-send, deliberate question reuse, plus correction, region pixels, source links, profile controls, feedback privacy and diagnostics. Synthetic stream/mocked IPC only.');
 }
 finally {
     await app?.close();
