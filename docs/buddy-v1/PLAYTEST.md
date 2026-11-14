@@ -89,3 +89,19 @@ For a long answer, the status offers **Stop answer** and a reminder after fiftee
 **Reuse last voice question** copies the latest recognized words into the existing inspection-question field, with the saved spoiler preference selected. It sends nothing. Review/edit those words, then explicitly choose Inspect, a fresh selected region, or Look this up online. New inspection uses current evidence; this control does not replay a saved screenshot. For questions over the inspection field's 1,000-character limit, use Corrected question instead. Ordinary voice calls without an active share retain their existing call UI.
 
 One useful check when convenient: ask a visual question and watch the status change through generation and playback; ask an online question and verify the short checking line does not finish its progress; then reuse a recognized question and confirm that no response starts until you submit it. Live timing and spoken quality still need an owner playtest.
+
+## Game brief and quick in-game help
+
+The top of the open Buddy panel now shows a **Game brief**: the selected game's title, edition/version, saved player context, goal, play mode and spoiler preference. It is a view of your manually entered profile, not an AI summary or live game telemetry. Nothing is filled automatically. **Edit game brief** jumps to the existing profile editor. Choose a Play mode such as Solo leveling, Group PvE, PvP or Exploration / relaxed; leave it unset when unknown. The brief persists with that game profile and can become outdated, so update the goal as you progress. No missing field blocks ordinary conversation or inspecting a readable label.
+
+Three buttons ask directly using a fresh shared view:
+
+- **Next useful step:** one useful action toward your saved goal, why it helps, and a prerequisite if needed. If essential progress/location is missing, Buddy should ask for that one detail rather than invent a route.
+- **Compare choices:** identify the visible choices and relevant stats, recommend one for your goal/mode, and explain the main trade-off. If only one option is visible, Buddy should ask to see the other.
+- **Explain mechanic:** explain the selected/highlighted mechanic in plain language and give one practical use. Ambiguous referents should trigger a clarification, not a guessed ability name.
+
+With a game shared, you can also say **“Buddy, what's next?”**, **“Compare these”**, or **“Explain this mechanic.”** These short requests now ask for detailed visual evidence. Next-step and comparison requests use the deeper route when Adaptive reasoning is enabled. Explanations retain the normal route unless explicitly asked to think more deeply. An unrelated ongoing conversation still takes precedence over game assumptions.
+
+Quick buttons use the profile's saved spoiler preference and reset an old per-question override. They also load their question into the editable field, so you can change it and select a different hint/solution preference before a later explicit submission. Each click makes one user request under existing provider limits; opening/editing the brief makes no model request. Requests that are stopped, dropped or fail are reported, without automatic retry.
+
+For a generic next-step question, local reference lookup also uses the selected profile's manually saved goal to find relevant notes. The preview and model use the same bounded, unverified local matches. A reminder lists missing game title, edition/version or mode for recommendations; it does not infer them from another app or assume that a public guide describes a custom server.
