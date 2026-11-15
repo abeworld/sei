@@ -55,6 +55,7 @@ import { CallOverlayPusher } from './components/CallOverlayPusher';
 import { CrossLaunchConfirmModal } from './components/CrossLaunchConfirmModal';
 import { ShareScreenModal } from './components/backseat/ShareScreenModal';
 import { BackseatGameModal } from './components/backseat/BackseatGameModal';
+import { BuddyShortcutController } from './components/backseat/BuddyShortcutController';
 import { GamesPickerModal } from './components/GamesPickerModal';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { CreditsScreen } from './screens/CreditsScreen';
@@ -1293,6 +1294,7 @@ export function App(): React.ReactElement {
       {/* Task 4 — drives the always-on-top call overlay window (renders nothing;
           pushes call state to main, which owns the overlay window). */}
       <CallOverlayPusher />
+      <BuddyShortcutController />
       {/* Startup popup (261027, replaced the notices inbox). Self-mounting:
           renders nothing until main reports an unshown popup, then waits for a
           calm screen and shows only once the page has really loaded. Mounted

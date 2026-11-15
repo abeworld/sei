@@ -14,6 +14,9 @@ import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMemoryCompactor, chunkEntries } from './compactor.js'
+import { openAIResponseToAnthropic, geminiResponseToAnthropic } from '../llm/messageMappers.js'
+import { createLlmProvider } from '../llm/index.js'
+import { appendMemory } from './memoryLog.js'
 
 const HEADER = '# Memory\n\nAppend-only record. One line per entry. Written via remember(); removed via forget().\n\n'
 
@@ -57,6 +60,56 @@ describe('chunkEntries (261024)', () => {
 })
 
 describe('compactor output-cap safety (261024)', () => {
+  it.each(['openai', 'gemini', 'ollama', 'chatgpt'])('preserves the original memory after a capped %s response', async (kind) => {
+    const body = HEADER + Array.from({ length: 5 }, (_, i) => entry(i)).join('\n') + '\n'
+    await writeFile(file, body)
+    const text = '- [2026-08-01] partial fact'
+    let response
+    if (kind === 'openai') response = openAIResponseToAnthropic({ choices: [{ finish_reason: 'length', message: { content: text } }] })
+    if (kind === 'gemini') response = geminiResponseToAnthropic({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text }] } }] })
+    if (kind === 'ollama') {
+      const provider = createLlmProvider({ llm: { provider: kind, providers: { ollama: { model: 'fixture' } } } }, {
+        fetchImpl: async url => ({ ok: true, json: async () => url.endsWith('/api/chat')
+          ? { message: { content: text }, done_reason: 'length' }
+          : { capabilities: [], models: [] } }),
+      })
+      response = await provider.call({ systemBlocks: [], tools: [], messages: [] })
+    }
+    if (kind === 'chatgpt') {
+      const { createResponsesAccumulator, finalizeResponses } = await import('../llm/responsesWire.js')
+      const acc = createResponsesAccumulator()
+      acc.fold({ type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' }, output: [
+        { type: 'message', content: [{ type: 'output_text', text }] },
+      ] } })
+      response = finalizeResponses(acc)
+    }
+    expect(response.stopReason).toBe('max_tokens')
+    const compactor = createMemoryCompactor({
+      anthropic: { call: async () => response }, memoryLog: { path: file },
+      config: { anthropic: { timeout_ms: 1000 }, memory: { compaction_trigger_bytes: 1 } }, logger: {},
+    })
+    expect(await compactor.maybeCompact()).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe(body)
+  })
+
+  it('discards a compaction snapshot when a later memory was written during inference', async () => {
+    await writeFile(file, HEADER + Array.from({ length: 5 }, (_, i) => entry(i)).join('\n') + '\n')
+    let finish
+    let started
+    const called = new Promise(resolve => { started = resolve })
+    const compactor = createMemoryCompactor({
+      anthropic: { call: () => { started(); return new Promise(resolve => { finish = resolve }) } },
+      memoryLog: { path: file },
+      config: { anthropic: { timeout_ms: 1000 }, memory: { compaction_trigger_bytes: 1 } }, logger: {},
+    })
+    const pending = compactor.maybeCompact()
+    await called
+    await appendMemory(file, 'new fact while compacting')
+    finish({ text: '- [2026-08-01] summary', stopReason: 'end_turn' })
+    expect(await pending).toBe(false)
+    expect(await readFile(file, 'utf8')).toContain('new fact while compacting')
+  })
+
   it('keeps the originals of a chunk whose reply hit max_tokens, compacts the rest', async () => {
     const entries = Array.from({ length: 250 }, (_, i) => entry(i))
     await writeFile(file, HEADER + '## World 1 — One\n' + entries.join('\n') + '\n', 'utf8')

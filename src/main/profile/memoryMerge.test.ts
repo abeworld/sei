@@ -2,6 +2,9 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import {
   mergeJsonlByTs,
   mergeMemoryDir,
@@ -96,6 +99,36 @@ describe('mergeMemoryDir: local World headers without a worlds.json entry', () =
   afterEach(async () => {
     if (tmp) await rm(tmp, { recursive: true, force: true });
     tmp = '';
+  });
+
+  it('waits for a game-process memory transaction and preserves its write during import', async () => {
+    tmp = await mkdtemp(path.join(tmpdir(), 'sei-memmerge-process-'));
+    const src = path.join(tmp, 'local');
+    const dest = path.join(tmp, 'account');
+    await mkdir(src);
+    await mkdir(dest);
+    const file = path.join(dest, 'MEMORY.md');
+    await writeFile(file, HEADER);
+    await writeFile(path.join(src, 'MEMORY.md'), HEADER + '- [2026-09-01T00:00:00.000Z] imported fact\n');
+    const child = fork(fileURLToPath(new URL('../../bot/brain/storage/fixtures/memoryWriter.mjs', import.meta.url)), [JSON.stringify({ file, text: 'game fact' })], { execArgv: [], silent: true });
+    const exited = once(child, 'exit');
+    try {
+      const [message] = await once(child, 'message');
+      expect(message).toMatchObject({ event: 'snapshot' });
+      let mergeDone = false;
+      const pending = mergeMemoryDir(src, dest).then(() => { mergeDone = true; });
+      await new Promise(resolve => setTimeout(resolve, 75));
+      expect(mergeDone).toBe(false);
+      child.send('continue');
+      await pending;
+      await exited;
+      const result = await readFile(file, 'utf8');
+      expect(result).toContain('imported fact');
+      expect(result).toContain('game fact');
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await exited;
+    }
   });
 
   it('files them under a new number instead of the account world with the same one', async () => {

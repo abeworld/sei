@@ -13,6 +13,8 @@ import { useBackseatStore, backseatCapture } from '../../lib/stores/useBackseatS
 import { useVoiceStore } from '../../lib/stores/useVoiceStore';
 import { useUiStore } from '../../lib/stores/useUiStore';
 import { BUDDY_DEFAULTS, type BuddyConfig, type BuddyDiagnostics, type BuddyResearch } from '@shared/buddyPolicy';
+import {BUDDY_KNOWLEDGE_PACKS, matchBuddyKnowledgePack, type BuddyKnowledgeManifest} from '@shared/buddyKnowledge';
+import {buddyKnowledgeContext} from '@shared/buddyLocalContext';
 export function BuddyControls({ characterId, initiallyOpen = false }: {
     characterId: string;
     initiallyOpen?: boolean;
@@ -43,7 +45,8 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
       const refresh=async()=>{if(pending)return;pending=true;try{const d=await sei.buddyDiagnostics(characterId);if(active){setResearch(d.research);setActivity(d.activity);setStatusAvailable(true);}}catch{if(active)setStatusAvailable(false);}finally{pending=false;}};
       void refresh();const timer=showActivity?setInterval(()=>void refresh(),1500):undefined;return()=>{active=false;clearInterval(timer);};
     },[open,showActivity,characterId]);
-    const [regionRequest,setRegionRequest]=useState(0);
+    const regionRequest=useBuddyStore(s=>s.shortcutRegion?.characterId===characterId?s.shortcutRegion.serial:0);
+    useEffect(()=>{if(regionRequest)setOpen(true);},[regionRequest]);
     const [models, setModels] = useState<Array<{id:string;label?:string}>>([]);
     useEffect(() => { void sei.llmListModels?.('chatgpt').then(r => setModels(r.models.filter(m=>m.vision !== 'no'))).catch(()=>{}); }, []);
     const c = cfg ?? BUDDY_DEFAULTS;
@@ -64,19 +67,15 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
         finally{setSendingFollowup(false);}
     };
     useEffect(() => { void useBuddyStore.getState().load(characterId); }, [characterId]);
-    useEffect(() => sei.onBuddyShortcut?.(action => {
-        const s = useVoiceStore.getState();
-        if (s.callCharacterId !== characterId || s.status !== 'live')
-            return;
-        if (action === 'focus')
-            focus();
-        if (action === 'inspect')
-            void inspect();
-        if (action === 'region') { setOpen(true); setRegionRequest(n=>n+1); }
-        if (action === 'talk')
-            useBuddyStore.setState(s => ({ pttHeld: !s.pttHeld }));
-    }), [characterId, requestedQuestion]);
     const profile = c.profiles.find(p => p.id === c.selectedProfileId);
+    const knowledgePack = matchBuddyKnowledgePack(buddyKnowledgeContext(c));
+    const useKnowledgePack = (pack: BuddyKnowledgeManifest) => {
+        const existing = c.profiles.find(p => p.title === pack.gameTitle && p.version === pack.version);
+        if (existing) { save({selectedProfileId: existing.id}); return; }
+        if (c.profiles.length >= 20) return;
+        const id = crypto.randomUUID();
+        save({selectedProfileId: id, profiles: [...c.profiles, {id, title:pack.gameTitle, version:pack.version, spoilers:'hints-first', notes:''}]});
+    };
     const updateProfile = (patch: Partial<NonNullable<typeof profile>>) => { if (profile)
         save({ profiles: c.profiles.map(p => p.id === profile.id ? { ...p, ...patch } : p) }); };
     const quickHelp=async(kind:BuddyQuickHelp)=>{
@@ -114,7 +113,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <ResearchSources research={research}/>
  <p>Uses your Search settings and extra model allowance for direct questions. Research can take about a minute. Pin the game version for relevant advice.</p>
  <p>Text follow-ups use the conversation, not a fresh view. Inspect again when visible details matter.</p>
- <InspectionRegion characterId={characterId} question={requestedQuestion} request={regionRequest} onRequestConsumed={()=>setRegionRequest(0)}/>
+ <InspectionRegion characterId={characterId} question={requestedQuestion} request={regionRequest} onRequestConsumed={()=>useBuddyStore.setState({shortcutRegion:null})}/>
  <label style={label}>Sociability<select style={control} value={c.sociability} onChange={e => save({ sociability: e.target.value as BuddyConfig['sociability'] })}><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="chatty">Chatty</option></select></label>
  <label style={label}>Unsolicited advice<select style={control} value={c.advice} onChange={e => save({ advice: e.target.value as BuddyConfig['advice'] })}><option value="on-request">On request</option><option value="occasional">Occasional</option><option value="proactive">Proactive suggestions</option></select></label>
  <label style={label}><span><input type="checkbox" checked={c.trivia} onChange={e => save({ trivia: e.target.checked })}/> Occasional checked trivia</span></label>
@@ -131,6 +130,8 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
  <div ref={profileEditor} tabIndex={-1}>
  <label style={label}>Pinned game profile<select style={control} value={c.selectedProfileId} onChange={e => save({ selectedProfileId: e.target.value })}>{c.profiles.map(p => <option key={p.id} value={p.id}>{p.title || 'Untitled game'}</option>)}</select></label>
  <button style={control} disabled={c.profiles.length >= 20} onClick={() => { const id = crypto.randomUUID(); save({ selectedProfileId: id, profiles: [...c.profiles, { id, title: 'New game', version: '', spoilers: 'hints-first', notes: '' }] }); }}>Create profile</button>
+ <p>{BUDDY_KNOWLEDGE_PACKS.map(pack => <button key={pack.id} style={{...control, marginRight:4, marginBottom:4}} disabled={c.profiles.length>=20&&!c.profiles.some(p=>p.title===pack.gameTitle&&p.version===pack.version)} onClick={()=>useKnowledgePack(pack)}>{pack.id==='wow-3.3.5a'?'Use WoW 3.3.5 pack':'Use MW4 DMZ pack'}</button>)}</p>
+ {knowledgePack ? <div><p>Local knowledge: {knowledgePack.title} · {knowledgePack.version}</p><p>{knowledgePack.coverage} {knowledgePack.limitations}</p></div> : <p>No matching bundled knowledge pack. Your notes and ordinary game help remain available.</p>}
  {profile && <><label style={label}>Exact title<input style={control} value={profile.title} maxLength={100} onChange={e => updateProfile({ title: e.target.value })}/></label><label style={label}>Edition / version<input style={control} value={profile.version} maxLength={80} onChange={e => updateProfile({ version: e.target.value })}/></label>
  <label style={label}>Play mode<select style={control} value={profile.playMode??'unspecified'} onChange={e=>updateProfile({playMode:e.target.value as NonNullable<typeof profile.playMode>})}>{Object.entries(BUDDY_PLAY_MODES).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
  <label style={label}>Player context (optional)<textarea style={control} rows={2} maxLength={1500} placeholder="For example: level 22 mage, mostly solo" value={profile.playerContext??''} onChange={e=>updateProfile({playerContext:e.target.value})}/></label>

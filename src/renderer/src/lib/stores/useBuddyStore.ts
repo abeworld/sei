@@ -8,12 +8,13 @@ interface State {
     configs: Record<string, BuddyConfig>;
     preparing: Record<string,string>;
     pttHeld: boolean;
+    shortcutRegion: { characterId: string; serial: number } | null;
     error: string | null;
     load: (id: string) => Promise<void>;
     save: (id: string, c: BuddyConfig) => Promise<void>;
     focus: (id: string, value: boolean) => Promise<void>;
 }
-export const useBuddyStore = create<State>((set, get) => ({ reset: () => { scopeEpoch++; saves.clear(); set({ configs: {}, preparing:{}, pttHeld: false, error: null }); }, configs: {}, preparing:{}, pttHeld: false, error: null,
+export const useBuddyStore = create<State>((set, get) => ({ reset: () => { scopeEpoch++; saves.clear(); set({ configs: {}, preparing:{}, pttHeld: false, shortcutRegion: null, error: null }); }, configs: {}, preparing:{}, pttHeld: false, shortcutRegion: null, error: null,
     load: async (id) => { const epoch = scopeEpoch; try {
         const c = await sei.buddyGet?.(id) ?? { ...BUDDY_DEFAULTS, enabled: false };
         if (epoch === scopeEpoch)

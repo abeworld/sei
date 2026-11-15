@@ -20,6 +20,11 @@ Shortcuts may be unavailable if another application has reserved them. The panel
 
 ## Defaults and usage
 
+The 15 November [reliability upgrade](RELIABILITY-UPGRADE.md) adds session-owned
+capture, timeline evidence for event review, guarded sentence streaming and
+shortcuts that stay available while navigating during a Buddy call. Automatic
+event candidates remain bounded by focus/quiet, backoff and usage caps.
+
 Balanced sociability; advice on request; checked trivia enabled; hints first; generic profile; clips off. Automatic model requests are locally bounded (60-second minimum for Chatty, 120 seconds for Balanced, increasing engagement backoff, 6 per ten minutes and 60 per share session). Unsolicited playback is capped at two exposed turns per ten minutes. Direct requests bypass those unsolicited limits, not provider or account quotas. Turning on focus suppresses automatic inference; silence still counts toward request admission.
 
 Unknown attention is conservative. Say **let's chat** to invite initiative; recent direct input also supplies a bounded invitation. Busy cues suppress it. These are coarse interruptibility hints, not reliable combat/cutscene recognition. Do not judge success solely by the number of remarks.

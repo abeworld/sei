@@ -76,6 +76,21 @@ describe("Buddy admission and controls", () => {
     );
     expect(buddyAdmission(s, cfg(), "user", 100001)).toBeNull();
   });
+  it('admits a bounded event after the direct-reply gap even when an idle opener has no invitation',()=>{
+    const s=policy();s.lastUser=100000;s.invitedUntil=100000;
+    expect(buddyAdmission(s,cfg(),'jolt',110000)).toBe('engaged conversation');
+    expect(buddyAdmission(s,cfg(),'jolt',116000)).toBeNull();
+    expect(buddyAdmission(s,cfg(),'idle',800000)).toContain('unknown');
+    expect(buddyAdmission(s,cfg(),'jolt',800000)).toBeNull();
+  });
+  it('event candidates retain quiet/focus, request cadence and exposure caps',()=>{
+    const s=policy();s.invitedUntil=0;
+    expect(buddyAdmission(s,{...cfg(),focus:true},'jolt',100001)).toBe('focus');
+    expect(buddyAdmission(s,{...cfg(),sociability:'quiet'},'jolt',100001)).toBe('quiet');
+    s.lastAttempt=100000;expect(buddyAdmission(s,cfg(),'jolt',100001)).toBe('initiative backoff');
+    s.lastAttempt=0;s.exposures=[100000,100000];expect(buddyAdmission(s,cfg(),'jolt',100001)).toBe('unsolicited output cap');
+    s.exposures=[];s.totalAttempts=60;expect(buddyAdmission(s,cfg(),'jolt',100001)).toBe('automatic request cap');
+  });
   it("reference lookup is scoped bounded data with provenance", () => {
     const c = cfg();
     c.profiles.push({

@@ -2357,8 +2357,8 @@ export interface RendererApi {
   backseatTick(tick: BackseatTick): Promise<BackseatTickOutcome | undefined>;
   /** macOS only: start the bundled system-audio tap; PCM arrives on
    *  onBackseatPcm. Null when the tap cannot run on this machine. */
-  backseatAudioStart(): Promise<{ sampleRate: number; channels: number } | null>;
-  backseatAudioStop(): Promise<void>;
+  backseatAudioStart(): Promise<{ sampleRate: number; channels: number; leaseId?: string } | null>;
+  backseatAudioStop(leaseId?: string): Promise<void>;
   /** One short line naming what is on the shared surface right now (260804):
    *  the window's current title, or for a whole-screen share the title of
    *  whatever is frontmost. Null when it cannot be read. */

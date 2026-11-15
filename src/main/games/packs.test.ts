@@ -29,10 +29,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, stat, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, stat, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return { ...actual, chmod: vi.fn(actual.chmod) };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -214,7 +219,10 @@ describe('game packs: ensurePack', () => {
     expect(root).toBe(path.join(store, 'minecraft', VERSION));
     expect((await readFile(path.join(root, 'node_modules/fake-dep/index.js'), 'utf8')).includes('pack')).toBe(true);
     const mode = (await stat(path.join(root, 'node_modules/fake-dep/build/Release/fake.node'))).mode & 0o777;
-    expect(mode & 0o111).not.toBe(0);
+    expect(chmod).toHaveBeenCalledWith(path.join(`${root}.extracting`, 'node_modules/fake-dep/build/Release/fake.node'), 0o755);
+    // NTFS has no POSIX executable bits; still verify the extraction requests
+    // the archive's mode on every host, and its actual effect on POSIX.
+    if (process.platform !== 'win32') expect(mode & 0o111).not.toBe(0);
     const installed = JSON.parse(await readFile(path.join(store, 'minecraft', 'installed.json'), 'utf8'));
     expect(installed).toMatchObject({ game: 'minecraft', version: VERSION, treeHash: fx.treeHash, platform: 'darwin', arch: 'arm64' });
     expect(states[0].kind).toBe('downloading');

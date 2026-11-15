@@ -74,10 +74,12 @@ describe('recordLaunch', () => {
   });
 
   it('marker that cannot be written: unrecorded, and stays unrecorded (never fresh)', () => {
-    if (process.getuid?.() === 0) return; // root ignores dir permissions
-    chmodSync(dir, 0o555);
-    expect(recordLaunch(dir, '0.6.5')).toBe('unrecorded');
-    expect(recordLaunch(dir, '0.6.5')).toBe('unrecorded');
+    // A file in place of the parent directory fails on Windows and POSIX,
+    // including elevated runners where chmod cannot simulate denial.
+    const blocked = path.join(dir, 'not-a-directory');
+    writeFileSync(blocked, 'occupied');
+    expect(recordLaunch(blocked, '0.6.5')).toBe('unrecorded');
+    expect(recordLaunch(blocked, '0.6.5')).toBe('unrecorded');
   });
 });
 

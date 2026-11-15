@@ -1,3 +1,21 @@
+import type { BuddyConfig } from './buddyPolicy';
+
+/** A profile edit with the same id still invalidates queued visual advice. */
+export function buddyContextKey(config: BuddyConfig | undefined): string {
+  return JSON.stringify(config ? {
+    enabled: config.enabled,
+    webLookup: config.webLookup,
+    selectedProfileId: config.selectedProfileId,
+    profile: config.profiles.find(profile => profile.id === config.selectedProfileId),
+  } : null);
+}
+
+/** A current still cannot answer a question about a sequence of events. */
+export function buddyNeedsTemporalEvidence(text: string): boolean {
+  return /\b(?:what (?:just )?happened|did you (?:see|notice)|how (?:did|was) (?:i|my|that|the)|review (?:that |this |my |the )?(?:fight|combat|round|match|attempt|play)|why did (?:i|we)|what (?:should|could) (?:i|we) have done|how (?:could|should) (?:i|we) have|what went wrong|how am i doing)\b/i.test(text)
+    || /\b(?:que s'est.il pass[eé]|qu'est.ce qui s'est pass[eé]|revois (?:le|ce) combat)\b/i.test(text);
+}
+
 /** Sharing state and image availability are different facts. */
 export function buddyEvidenceNote(imageCount:number, conversationOnly:boolean): string {
   const sharing='The app has an active screen-sharing session. Do not claim the user is not sharing or that this call cannot share screens.';

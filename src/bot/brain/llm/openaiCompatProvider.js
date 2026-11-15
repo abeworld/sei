@@ -114,9 +114,8 @@ export function createOpenAICompatProvider(config, { kind, defaultBaseURL, fetch
       ? Math.max(requestedTimeoutMs, DEEPSEEK_TIMEOUT_FLOOR_MS)
       : requestedTimeoutMs
     const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs)
-    let resp
     try {
-      resp = await fetchImpl(`${baseURL}/chat/completions`, {
+      const resp = await fetchImpl(`${baseURL}/chat/completions`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -125,16 +124,16 @@ export function createOpenAICompatProvider(config, { kind, defaultBaseURL, fetch
         body: JSON.stringify(body),
         signal: controller.signal,
       })
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '')
+        throw new Error(`${kind} API ${resp.status}: ${text.slice(0, 500)}`)
+      }
+      const data = await resp.json()
+      return openAIResponseToAnthropic(data)
     } finally {
       clearTimeout(timer)
       if (signal) signal.removeEventListener('abort', onParentAbort)
     }
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => '')
-      throw new Error(`${kind} API ${resp.status}: ${text.slice(0, 500)}`)
-    }
-    const data = await resp.json()
-    return openAIResponseToAnthropic(data)
   }
 
   // System-block builder (parity with anthropicClient.buildCachedSystem). No

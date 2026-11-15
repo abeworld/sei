@@ -28,7 +28,7 @@ import { dirname, resolve } from 'node:path';
 import { visionBlocked, visionGateReason, type Translate } from './visionGate';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const read = (rel: string): string => readFileSync(resolve(__dirname, rel), 'utf-8');
+const read = (rel: string): string => readFileSync(resolve(__dirname, rel), 'utf-8').replace(/\r\n/g, '\n');
 
 /** English-identity translator, like the app with lang 'en'. */
 const t: Translate = (en, params) => {

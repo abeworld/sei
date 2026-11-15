@@ -34,6 +34,12 @@ export interface BuddyRuntime {
 }
 const live = new Map<string, BuddyRuntime>();
 let configSink: ((id: string, config: BuddyConfig) => void) | null = null;
+let activeSink: ((active: boolean) => void) | null = null;
+const notifyActive = () => activeSink?.([...live.values()].some(state => state.config.enabled));
+export function setBuddyActiveSink(sink: typeof activeSink): void {
+  activeSink = sink;
+  notifyActive();
+}
 export function setBuddyConfigSink(sink: typeof configSink) {
   configSink = sink;
 }
@@ -49,10 +55,12 @@ export async function startBuddy(id: string): Promise<BuddyRuntime> {
     conversation: newBuddyConversation(),
   };
   live.set(id, state);
+  notifyActive();
   return state;
 }
 export function endBuddy(id: string) {
   live.delete(id);
+  notifyActive();
 }
 export async function buddyGet(id: string) {
   return live.get(id)?.config ?? readBuddyConfig(id);
@@ -63,6 +71,7 @@ export async function buddySet(id: string, value: unknown) {
   if (s) {
     const old = s.config;
     s.config = config;
+    notifyActive();
     const before=old.profiles.find(p=>p.id===old.selectedProfileId),after=config.profiles.find(p=>p.id===config.selectedProfileId);
     if(buddyGameScope(before)!==buddyGameScope(after)||before?.playerContext!==after?.playerContext)s.conversation=newBuddyConversation();
     const profileChanged=old.selectedProfileId!==config.selectedProfileId || JSON.stringify(old.profiles.find(p=>p.id===old.selectedProfileId))!==JSON.stringify(config.profiles.find(p=>p.id===config.selectedProfileId));
@@ -84,6 +93,9 @@ export async function buddySet(id: string, value: unknown) {
   }
   configSink?.(id, config);
   await writeBuddyConfig(id, config);
+  // There need not be a share runtime: a live screenless call can still use
+  // Buddy's deliberate microphone input and its app-lifetime shortcuts.
+  notifyActive();
   return config;
 }
 export async function buddyFocus(id: string, focus: boolean) {
@@ -135,6 +147,10 @@ export async function buddyDelivery(
   const p = s?.pending.get(turnId);
   if (!s || !p) return;
   if(state==='started')p.started=true;
+  if (state === 'started' && s.activity.turn === p.group && s.activity.firstAudioMs === undefined) {
+    s.activity.firstAudioMs = Math.max(0, Date.now() - s.activity.startedAt);
+    noteBuddyEvent(s.policy, `latency:first-audio=${s.activity.firstAudioMs}ms`, Date.now());
+  }
   if (
     p.unsolicited &&
     (state === "started" || state === "interrupted" || state === "completed") &&
@@ -167,6 +183,7 @@ export function updateBuddyActivity(s:BuddyRuntime,turn:string,generation:BuddyA
 }
 export function queueBuddyAudio(s:BuddyRuntime,turn:string):void {
   if(s.activity.turn!==turn||s.activity.generation==='interrupted'||s.activity.generation==='failed')return;
+  s.activity.firstQueuedMs ??= Math.max(0, Date.now() - s.activity.startedAt);
   s.activity.audio=s.activity.audio==='speaking'?'speaking':'queued';s.activity.updatedAt=Date.now();
 }
 export function stopBuddyActivity(s:BuddyRuntime,turn?:string):void {

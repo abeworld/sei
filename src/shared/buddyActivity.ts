@@ -7,6 +7,10 @@ export interface BuddyActivity {
   images: number | null;
   startedAt: number;
   updatedAt: number;
+  /** Milliseconds from turn admission; audio means the actual playing event. */
+  firstTextMs?: number;
+  firstQueuedMs?: number;
+  firstAudioMs?: number;
 }
 export const idleBuddyActivity=():BuddyActivity=>({turn:null,generation:'idle',audio:'none',requested:false,images:null,startedAt:0,updatedAt:0});
 export function buddyActivityBusy(activity:BuddyActivity|undefined):boolean {

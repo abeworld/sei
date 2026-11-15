@@ -230,7 +230,7 @@ const api: RendererApi = {
     ipcRenderer.invoke(IpcChannel.backseat.getState, characterId),
   backseatTick: (tick) => ipcRenderer.invoke(IpcChannel.backseat.tick, tick),
   backseatAudioStart: () => ipcRenderer.invoke(IpcChannel.backseat.audioStart),
-  backseatAudioStop: () => ipcRenderer.invoke(IpcChannel.backseat.audioStop),
+  backseatAudioStop: (leaseId) => ipcRenderer.invoke(IpcChannel.backseat.audioStop, leaseId),
   backseatShareLabel: (sourceId) =>
     ipcRenderer.invoke(IpcChannel.backseat.shareLabel, sourceId),
   backseatInterrupt: (characterId) =>

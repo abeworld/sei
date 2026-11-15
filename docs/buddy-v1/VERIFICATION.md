@@ -2,6 +2,10 @@
 
 ## Scope and revision
 
+For the subsequent implementation and fresh full-suite qualification, see
+[15 November reliability upgrade](RELIABILITY-UPGRADE.md). Earlier counts below
+remain as historical evidence.
+
 Branch `buddy/v1-integrated`, based on `e0d0277509ada6c66b522cab15b1c7b271d41a8c` (Sei 0.6.12). See `git log` for resulting revision and small scoped commits. No push, publication or installed-app migration occurred. All production changes are committed; build outputs remain ignored in `dist` and are available for the launcher.
 
 ## Executed checks

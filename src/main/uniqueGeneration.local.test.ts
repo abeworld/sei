@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import ts from 'typescript';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(resolve(__dirname, 'uniqueGeneration.ts'), 'utf-8');
@@ -44,10 +45,19 @@ describe('local sheet + persona routing (W6)', () => {
     expect(src).toContain('libraryNames,');
   });
   it('public names come from a session-less anon client raced against a hard timer', () => {
-    const fn = src.slice(src.indexOf('async function fetchPublicCharacterNames'));
-    const body = fn.slice(0, fn.indexOf('\n}\n'));
+    const sourceFile = ts.createSourceFile('generation.ts', src, ts.ScriptTarget.Latest, true);
+    const fn = sourceFile.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'fetchPublicCharacterNames');
+    expect(fn).toBeDefined();
+    const body = fn!.getText(sourceFile);
     expect(body).toContain('persistSession: false, autoRefreshToken: false');
-    expect(body).not.toContain('getClient()');
+    const calls: string[] = [];
+    const inspect = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) calls.push(node.expression.getText(sourceFile));
+      ts.forEachChild(node, inspect);
+    };
+    inspect(fn!);
+    // Inspect executed calls rather than matching documentation comments.
+    expect(calls).not.toContain('getClient');
     expect(body).toContain(".eq('shared', true)");
     expect(body).toContain(".order('name')");
     expect(body).toContain('Promise.race([read, timeout, aborted])');

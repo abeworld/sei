@@ -39,24 +39,23 @@ export function createGeminiProvider(config, { fetchImpl = globalThis.fetch } = 
       else signal.addEventListener('abort', onParentAbort, { once: true })
     }
     const timer = setTimeout(() => controller.abort(), timeoutMs ?? defaultTimeoutMs)
-    let resp
     try {
-      resp = await fetchImpl(`${baseURL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      const resp = await fetchImpl(`${baseURL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
         signal: controller.signal,
       })
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '')
+        throw new Error(`gemini API ${resp.status}: ${text.slice(0, 500)}`)
+      }
+      const data = await resp.json()
+      return geminiResponseToAnthropic(data)
     } finally {
       clearTimeout(timer)
       if (signal) signal.removeEventListener('abort', onParentAbort)
     }
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => '')
-      throw new Error(`gemini API ${resp.status}: ${text.slice(0, 500)}`)
-    }
-    const data = await resp.json()
-    return geminiResponseToAnthropic(data)
   }
 
   function buildCachedSystem(staticBlocks, toolList) {

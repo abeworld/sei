@@ -8,6 +8,7 @@ import {
   flattenSystemBlocks,
   anthropicToOllamaMessages,
   anthropicToolsToOpenAITools,
+  normalizeOllamaStopReason,
 } from './messageMappers.js'
 import { chooseOllamaNumCtx, estimateOllamaPromptTokens } from './ollamaContext.js'
 
@@ -143,14 +144,26 @@ export function createOllamaProvider(config, { fetchImpl = globalThis.fetch } = 
     const budgetMs = Math.max(timeoutMs ?? defaultTimeoutMs, LOCAL_TIMEOUT_FLOOR_MS)
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, budgetMs)
-    let resp
     try {
-      resp = await fetchImpl(`${baseURL}/api/chat`, {
+      const resp = await fetchImpl(`${baseURL}/api/chat`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
         signal: controller.signal,
       })
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '')
+        // Tool support and a missing model are permanent model failures.
+        if (resp.status === 400 && /does not support tools/i.test(text)) {
+          throw codedError(OLLAMA_MODEL_NO_TOOLS, `${model} does not support tools`)
+        }
+        if (resp.status === 404 && /model[^\n]{0,120}not found|try pulling/i.test(text)) {
+          throw codedError(OLLAMA_MODEL_MISSING, `Ollama has no model named ${model}`)
+        }
+        throw new Error(`ollama API ${resp.status}: ${text.slice(0, 500)}`)
+      }
+      const data = await resp.json()
+      return ollamaResponseToAnthropic(data)
     } catch (err) {
       // Same shape anthropicClient gives a blown budget: an AbortError with
       // isTimeout, so runIterations retries the turn once instead of silently
@@ -161,29 +174,13 @@ export function createOllamaProvider(config, { fetchImpl = globalThis.fetch } = 
         e.isTimeout = true
         throw e
       }
-      if (err?.name === 'AbortError' || signal?.aborted) throw err
+      if (err?.name === 'AbortError' || signal?.aborted || err?.code || /^ollama API /.test(err?.message ?? '')) throw err
       const why = err?.cause?.message ?? err?.message ?? String(err)
       throw codedError(OLLAMA_UNREACHABLE, `couldn't reach Ollama at ${baseURL} (${why})`)
     } finally {
       clearTimeout(timer)
       if (signal) signal.removeEventListener('abort', onParentAbort)
     }
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => '')
-      // Many Ollama models (gemma3, llava, qwen2.5vl, llama3.2-vision, ...)
-      // have no tool support and Ollama refuses the whole request. The game
-      // brain cannot run without tools (speech itself is the say() tool), so
-      // this is a permanent, explainable stop, not a retry (261010).
-      if (resp.status === 400 && /does not support tools/i.test(text)) {
-        throw codedError(OLLAMA_MODEL_NO_TOOLS, `${model} does not support tools`)
-      }
-      if (resp.status === 404 && /model[^\n]{0,120}not found|try pulling/i.test(text)) {
-        throw codedError(OLLAMA_MODEL_MISSING, `Ollama has no model named ${model}`)
-      }
-      throw new Error(`ollama API ${resp.status}: ${text.slice(0, 500)}`)
-    }
-    const data = await resp.json()
-    return ollamaResponseToAnthropic(data)
   }
 
   function buildCachedSystem(staticBlocks, toolList) {
@@ -224,6 +221,6 @@ function ollamaResponseToAnthropic(data) {
     text,
     content: undefined,
     usage: { prompt_tokens: data?.prompt_eval_count, completion_tokens: data?.eval_count },
-    stopReason: data?.done_reason ?? 'stop',
+    stopReason: normalizeOllamaStopReason(data?.done_reason),
   }
 }

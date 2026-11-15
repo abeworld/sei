@@ -1,4 +1,5 @@
 import { useBuddyStore, buddyInputOpen, cancelBuddyQuestion } from './useBuddyStore';
+import { buddyContextKey } from '@shared/buddyEvidence';
 /**
  * useVoiceStore (260705, multi-companion 260706) — the live voice-call session.
  *
@@ -70,6 +71,7 @@ import {
   type MicEchoInfo,
 } from '../voice/echoGate';
 import { createInterruptStats } from '../voice/interruptStats';
+import { createSpeechContinuation } from '../voice/speechContinuation';
 import type { CallInterruptCounts } from '@shared/callInterrupts';
 import { sttPolicy } from '../voice/sttPolicy';
 import {
@@ -718,11 +720,17 @@ function ttsNoticeText(push: VoiceTtsNoticePush): string {
 }
 
 export const useVoiceStore = create<VoiceState>((set, get) => {
+  const speechContinuation = createSpeechContinuation();
+  useBackseatStore.subscribe((s, prev) => {
+    if (s.sharingFor !== prev.sharingFor) speechContinuation.clear();
+  });
   useBuddyStore.subscribe((s,prev)=>{
     const cid=get().callCharacterId;
     const c=cid?s.configs[cid]:null, old=cid?prev.configs[cid]:null;
+    const sharing = useBackseatStore.getState().sharingFor;
+    if (sharing && buddyContextKey(s.configs[sharing]) !== buddyContextKey(prev.configs[sharing])) speechContinuation.clear();
     dictation?.setMuted(useUiStore.getState().callMuted||!buddyInputOpen(cid), prev.pttHeld&&!s.pttHeld);
-    if(c?.enabled&&((c.focus&&!old?.focus)||c.selectedProfileId!==old?.selectedProfileId)) queue?.discardInvalid();
+    if (buddyContextKey(c ?? undefined) !== buddyContextKey(old ?? undefined) || (c?.focus && !old?.focus) || (c?.sociability === 'quiet' && old?.sociability !== 'quiet')) queue?.discardInvalid();
   });
   // Forward the shared mute/deafen toggles into the live pipeline.
   unsubUiMirror = useUiStore.subscribe((s, prev) => {
@@ -799,9 +807,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
    * (see ttsContextFor). */
   function speakCompanionLine(characterId: string, text: string, ctx: SpokenLineContext = {}, buddyValidated = false): void {
     if(ctx.buddy&&!buddyValidated){
-      const expectedCapture=backseatCapture(), expectedProfile=useBuddyStore.getState().configs[characterId]?.selectedProfileId, expectedCall=session;
+      const expectedCapture=backseatCapture(), expectedProfile=buddyContextKey(useBuddyStore.getState().configs[characterId]), expectedCall=session;
       void sei.buddyDiagnostics(characterId).then(d=>{
-        if(d.sessionId!==ctx.buddy!.sessionId||session!==expectedCall||backseatCapture()!==expectedCapture||useBuddyStore.getState().configs[characterId]?.selectedProfileId!==expectedProfile){void sei.buddyDelivery(characterId,ctx.buddy!.turnId,'discarded');return;}
+        if(d.sessionId!==ctx.buddy!.sessionId||(d.activity?.turn&&ctx.turn!==d.activity.turn)||session!==expectedCall||backseatCapture()!==expectedCapture||buddyContextKey(useBuddyStore.getState().configs[characterId])!==expectedProfile){void sei.buddyDelivery(characterId,ctx.buddy!.turnId,'discarded');return;}
         speakCompanionLine(characterId,text,ctx,true);
       }).catch(()=>{void sei.buddyDelivery(characterId,ctx.buddy!.turnId,'discarded');});
       return;
@@ -898,8 +906,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     let buddyStarted=false;
     const reportBuddy=(state:'started'|'completed'|'interrupted'|'discarded')=>{if(buddy)void sei.buddyDelivery(characterId,buddy.turnId,state).catch(()=>{});};
     const onStarted=()=>{buddyStarted=true;reportBuddy('started');};
-    const buddyCapture=backseatCapture(), buddyProfile=useBuddyStore.getState().configs[characterId]?.selectedProfileId;
-    const buddyBlocked=()=>{if(buddy&&(backseatCapture()!==buddyCapture||useBuddyStore.getState().configs[characterId]?.selectedProfileId!==buddyProfile||!get().participants.includes(characterId)))return true;const c=useBuddyStore.getState().configs[characterId];return !!buddy?.unsolicited&&(!c?.enabled||c.focus||c.sociability==='quiet'||get().userSpeaking);};
+    const buddyCapture=backseatCapture(), buddyProfile=buddyContextKey(useBuddyStore.getState().configs[characterId]);
+    const buddyBlocked=()=>{if(buddy&&(backseatCapture()!==buddyCapture||buddyContextKey(useBuddyStore.getState().configs[characterId])!==buddyProfile||!get().participants.includes(characterId)))return true;const c=useBuddyStore.getState().configs[characterId];return !!buddy?.unsolicited&&(!c?.enabled||c.focus||c.sociability==='quiet'||get().userSpeaking);};
     const dropAtPlayhead=()=>buddyBlocked()||!!stale?.('playhead');
     if(buddyBlocked()){reportBuddy('discarded');settleTts();return;}
     const onDone=(completed:boolean):void=>{
@@ -1455,7 +1463,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   /** A player utterance arrived (from the mic). Barge-in already cleared the
    * audio queue; here we supersede any running chain, mirror the line to the
    * non-responders for context, and kick off the responder's turn. */
-  function dispatchUserTurn(text: string, span?: { t0: number; t1: number }): void {
+  function dispatchUserTurn(text: string, span?: { t0: number; t1: number }, corrected = false): void {
     const parts = get().participants;
     if (!parts.length || get().status !== 'live') return;
     // Reject Whisper hallucinations (echo/breath/silence → "hhhhh", "you",
@@ -1507,6 +1515,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // Anyone else on the call still takes a normal turn.
     const sharingFor = useBackseatStore.getState().sharingFor;
     const capture = sharingFor && parts.includes(sharingFor) ? backseatCapture() : null;
+    const buddyConfig = sharingFor ? useBuddyStore.getState().configs[sharingFor] : undefined;
+    // Keep raw STT in lastHeard for explicit correction, while the shared turn
+    // can recover a question split by a natural pause. Barge-in deliberately
+    // preserves this carry until the continuation arrives or audio begins.
+    const sharedText = capture && sharingFor && buddyConfig?.enabled && !corrected
+      ? speechContinuation.admit(text, { call: session, characterId: sharingFor, capture, profile: buddyContextKey(buddyConfig) }, Date.now())
+      : (speechContinuation.clear(), text);
     for (const id of parts) {
       if (capture && id === sharingFor) {
         // Date the dispatch the way armTurnCapture would, so the reply arriving
@@ -1520,7 +1535,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         const t0 = span?.t0 ?? now;
         const t1 = span?.t1 ?? now;
         const ttsGapMs = companionAudioGapMs(audibleLines, t0, t1);
-        void capture.sendUserTick(text, { ttsGapMs, t0, t1 }).catch(() => {
+        void capture.sendUserTick(sharedText, { ttsGapMs, t0, t1 }).catch(() => {
           /* a dropped tick is a missed answer, never a broken call */
         });
         continue;
@@ -1581,7 +1596,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // Typing to an on-call companion is presence for the inactivity
       // watchdog, solo or group alike; the director bookkeeping below stays
       // group-only.
-      if (s.status === 'live' && s.participants.includes(characterId)) noteCallActivity();
+      if (s.status === 'live' && s.participants.includes(characterId)) {
+        speechContinuation.clear();
+        noteCallActivity();
+      }
       if (s.status !== 'live' || s.participants.length < 2 || !s.participants.includes(characterId)) return;
       const mySeq = ++directorSeq; // the player takes the floor: cancel running banter
       clearTurnCapture();
@@ -1709,6 +1727,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // after the mic is up (see ringNow), and callTones waits for the output
       // to be genuinely rendering before it schedules anything.
       const mySession = ++session;
+      speechContinuation.clear();
       directorSeq++; // fresh call: invalidate any stale chain token
       clearTurnCapture();
       speakerOriginSeq.clear();
@@ -1833,6 +1852,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         },
         (cid, text) => {
           if (session !== mySession) return;
+          speechContinuation.answered(cid);
           // First audible sample of this clip: the companion is talking NOW.
           // Everything the player can see of that lands together here, so the
           // caption advances with the voice rather than ahead of it.
@@ -2229,6 +2249,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     endCall: (reason = 'user_hangup') => {
       const { participants } = get();
+      speechContinuation.clear();
       session += 1;
       // A share waiting for its game's window (261004) belongs to this call:
       // the window opening after the call is over must not start one.
@@ -2240,7 +2261,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // first, so capture ends before the call does (as the button did).
       // Sharing requires a call, so any share goes (as the button did).
       const bs = useBackseatStore.getState();
-      if (bs.sharingFor) void bs.stopSharing(backseatReasonForCallEnd(reason));
+      if (bs.sharingFor || bs.starting) void bs.stopSharing(backseatReasonForCallEnd(reason));
+      useBuddyStore.setState({ pttHeld: false, shortcutRegion: null });
       directorSeq++; // cancel any running companion chain (bump + clear travel together)
       clearTurnCapture();
       speakerOriginSeq.clear();
@@ -2306,14 +2328,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     sendCorrectedTranscript: (text, original) => {
       const value = text.trim().slice(0, 2800);
       if (!value || get().status !== 'live' || !get().participants.length) return;
+      speechContinuation.clear();
       cutCompanions();
       const recognized = (original ?? get().lastHeard).slice(0, 600);
-      dispatchUserTurn(`Speech-recognition correction. Earlier recognized words: ${JSON.stringify(recognized)}. Intended words: ${value}`);
+      dispatchUserTurn(`Speech-recognition correction. Earlier recognized words: ${JSON.stringify(recognized)}. Intended words: ${value}`, undefined, true);
       set({lastHeard:value});
     },
     interrupt: () => {
       const s = get();
       if (s.status !== 'live' || !s.participants.length) return;
+      speechContinuation.clear();
       interruptStats.note('manual');
       cutCompanions();
     },

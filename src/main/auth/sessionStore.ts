@@ -24,13 +24,15 @@
 import { safeStorage } from 'electron';
 import { readFile, writeFile, mkdir, unlink, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { paths } from '../paths';
 import type { StorageAdapter } from './supabaseClient';
+import { withFileLock } from '../../bot/brain/storage/fileLock.js';
 
-async function readDict(): Promise<Record<string, string>> {
+async function readDict(target: string): Promise<Record<string, string>> {
   let buf: Buffer;
   try {
-    buf = await readFile(paths.sessionPath());
+    buf = await readFile(target);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw err;
@@ -60,7 +62,7 @@ async function readDict(): Promise<Record<string, string>> {
     console.warn(
       `[sei] sessionStore: decrypt failed and keyring IS available; treating as corruption and clearing: ${(decryptErr as Error).message}`,
     );
-    try { await unlink(paths.sessionPath()); } catch {}
+    try { await unlink(target); } catch {}
     return {};
   }
   try {
@@ -68,27 +70,26 @@ async function readDict(): Promise<Record<string, string>> {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as Record<string, string>;
     }
-    try { await unlink(paths.sessionPath()); } catch {}
+    try { await unlink(target); } catch {}
     return {};
   } catch {
-    try { await unlink(paths.sessionPath()); } catch {}
+    try { await unlink(target); } catch {}
     return {};
   }
 }
 
-async function writeDict(dict: Record<string, string>): Promise<void> {
+async function writeDict(target: string, dict: Record<string, string>): Promise<void> {
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error('SESSION_UNAVAILABLE');
   }
   const buf = safeStorage.encryptString(JSON.stringify(dict));
-  const target = paths.sessionPath();
   const tmp = path.join(
     path.dirname(target),
-    `.${path.basename(target)}.tmp.${process.pid}.${Date.now()}`,
+    `.${path.basename(target)}.tmp.${process.pid}.${randomUUID()}`,
   );
   await mkdir(path.dirname(target), { recursive: true });
   try {
-    await writeFile(tmp, buf);
+    await writeFile(tmp, buf, { mode: 0o600 });
     await rename(tmp, target);
   } catch (err) {
     try { await unlink(tmp); } catch {}
@@ -100,27 +101,36 @@ export async function saveJson(key: string, value: string): Promise<void> {
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error('SESSION_UNAVAILABLE');
   }
-  const dict = await readDict();
-  dict[key] = value;
-  await writeDict(dict);
+  const target = paths.sessionPath();
+  await withFileLock(target, async () => {
+    const dict = await readDict(target);
+    dict[key] = value;
+    await writeDict(target, dict);
+  });
 }
 
 export async function loadJson(key: string): Promise<string | null> {
-  const dict = await readDict();
-  return Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : null;
+  const target = paths.sessionPath();
+  return withFileLock(target, async () => {
+    const dict = await readDict(target);
+    return Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : null;
+  });
 }
 
 export async function removeJson(key: string): Promise<void> {
-  const dict = await readDict();
-  if (!Object.prototype.hasOwnProperty.call(dict, key)) return;
-  delete dict[key];
-  if (Object.keys(dict).length === 0) {
-    try { await unlink(paths.sessionPath()); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  const target = paths.sessionPath();
+  await withFileLock(target, async () => {
+    const dict = await readDict(target);
+    if (!Object.prototype.hasOwnProperty.call(dict, key)) return;
+    delete dict[key];
+    if (Object.keys(dict).length === 0) {
+      try { await unlink(target); } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      return;
     }
-    return;
-  }
-  await writeDict(dict);
+    await writeDict(target, dict);
+  });
 }
 
 /**
@@ -187,7 +197,8 @@ function countSessions(dict: Record<string, string>): number {
  * Logs NO session material — only the count.
  */
 export async function assertSingleSession(throwOnViolation = false): Promise<number> {
-  const dict = await readDict();
+  const target = paths.sessionPath();
+  const dict = await withFileLock(target, () => readDict(target));
   const n = countSessions(dict);
   if (n > 1) {
     console.warn(`[sei] sessionStore: SINGLE-SESSION INVARIANT VIOLATED — ${n} sessions in blob`);

@@ -9,7 +9,7 @@ import path from 'node:path';
 
 const root=process.cwd();
 const mocks={
-  '/lib/ipcClient.ts':`export const sei={getConfig:async()=>({chat_language:'en'}),backseatShareLabel:async()=> 'Synthetic game',onBackseatClipRequest:()=>()=>{},backseatEnd:async()=>{},backseatTick:async tick=>{window.testTicks.push(tick);return window.testOutcome??'spoke';}};`,
+  '/lib/ipcClient.ts':`export const sei={getConfig:async()=>{if(window.testHoldConfig){window.testHoldConfig=false;await new Promise(resolve=>window.testReleaseConfig=resolve);}return {chat_language:'en'};},backseatShareLabel:async()=> 'Synthetic game',onBackseatClipRequest:()=>()=>{},backseatAudioStart:async()=>window.testAudioFormat??null,backseatAudioStop:async leaseId=>{(window.testAudioStops??=[]).push(leaseId);},onBackseatPcm:()=>()=>{},backseatEnd:async()=>{},backseatTick:async tick=>{window.testTicks.push(tick);return window.testOutcome??'spoke';}};`,
   '/lib/backseat/sttStream.ts':`export const createSttStream=()=>({push:()=>{},tickTranscript:async()=>undefined,stop:()=>{}});`,
 };
 const server=await createServer({configFile:false,root:path.join(root,'src/renderer'),logLevel:'error',
@@ -37,13 +37,17 @@ try {
     window.testTicks=[];
     const canvas=document.createElement('canvas');canvas.width=2560;canvas.height=1440;
     const ctx=canvas.getContext('2d');ctx.fillStyle='#243245';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='white';ctx.font='18px sans-serif';ctx.fillText('Synthetic opponent',150,150);
-    const stream=canvas.captureStream(10);
-    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{if(constraints.audio!==false)throw new Error('Fixture is video-only');return stream;}});
+    const stream=canvas.captureStream(10),canceledStream=canvas.captureStream(10);let selectedStream=canceledStream;
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{if(constraints.audio!==false)throw new Error('Fixture is video-only');return selectedStream;}});
     Object.defineProperty(navigator.mediaDevices,'enumerateDevices',{value:async()=>[]});
     const timer=setInterval(()=>{ctx.fillStyle='#243245';ctx.fillRect(0,0,1,1);},100);
-    let capture;
+    let capture;const extraStreams=[];
     try {
-      capture=await startCapture('buddy','synthetic:only','Synthetic game',{skipOpening:true});
+      let canceled=false;
+      try{await startCapture('buddy','synthetic:only','Synthetic game',{skipOpening:true,valid:()=>false});}catch(e){canceled=String(e).includes('sharing was stopped');}
+      if(!canceled||canceledStream.getTracks().some(t=>t.readyState!=='ended')||window.testTicks.length)throw new Error('Canceled capture startup retained media or emitted a request');
+      selectedStream=stream;
+      capture=await startCapture('buddy','synthetic:only','Synthetic game',{skipOpening:true,sessionId:'fixture-share'});
       capture.setPaused(true); // Suppress automatic looks, keeping direct questions available.
       await new Promise(resolve=>setTimeout(resolve,600));
       const send=async(text,options={})=>{const before=Date.now();await capture.sendUserTick(text,undefined,{awaitOutcome:true,...options});const tick=window.testTicks.at(-1);if(tick.text!==text)throw new Error('Question was lost');return {tick,before};};
@@ -56,16 +60,40 @@ try {
       }
       const followup=await send('Do you see him now?',{conversationOnly:true});
       if(followup.tick.grid||followup.tick.detail||followup.tick.transcript||!followup.tick.conversationOnly)throw new Error('Explicit screenshot-free follow-up included screen evidence');
+      const beforeProfileChange=window.testTicks.length;
+      const oldQuestion=capture.sendUserTick('Inspect the old profile',undefined,{awaitOutcome:true});
+      useBuddyStore.setState(s=>({configs:{...s.configs,buddy:{...s.configs.buddy,profiles:s.configs.buddy.profiles.map(p=>({...p,version:'Changed during capture'}))}}}));
+      let profileCanceled=false;try{await oldQuestion;}catch(e){profileCanceled=String(e).includes('profile changed');}
+      if(!profileCanceled||window.testTicks.length!==beforeProfileChange)throw new Error('A same-id profile edit admitted obsolete evidence');
       window.testOutcome='failed';let failed=false;
       try{await send('Compare these');}catch(e){failed=String(e).includes('did not produce an answer');}
       if(!failed)throw new Error('Explicit quick request falsely reported success');
       const count=window.testTicks.length;await new Promise(resolve=>setTimeout(resolve,150));
       if(window.testTicks.length!==count||count!==5)throw new Error('Unexpected retry or automatic request');
+      if(window.testTicks.some(t=>t.sessionId!=='fixture-share'))throw new Error('A capture route omitted the owning share token');
       capture.stop();let stopped=false;
       try{await send('Try again');}catch(e){stopped=String(e).includes('Share ended');}
       if(!stopped)throw new Error('Stopped capture accepted another question');
-      return {requests:count,overview:[overview.width,overview.height],nativeCrops:4,screenshotFree:true,failedOutcomeReported:true,automaticRetries:0};
-    } finally {capture?.stop();clearInterval(timer);stream.getTracks().forEach(t=>t.stop());}
+      // Reproduce a stale macOS recovery finishing after a replacement opens.
+      // The helper IPC is mocked; controller/worker and source teardown are real.
+      const userAgent=navigator.userAgent;Object.defineProperty(navigator,'userAgent',{configurable:true,value:'Macintosh'});
+      let replacement;
+      try {
+        const oldStream=canvas.captureStream(10),newStream=canvas.captureStream(10);extraStreams.push(oldStream,newStream);
+        selectedStream=oldStream;let valid=true;
+        window.testAudioFormat={sampleRate:48000,channels:2,leaseId:'old-tap'};window.testHoldConfig=true;window.testAudioStops=[];
+        const old=startCapture('buddy','synthetic:old','Old',{skipOpening:true,valid:()=>valid}).then(()=>false,error=>String(error).includes('sharing was stopped'));
+        for(let i=0;i<100&&!window.testReleaseConfig;i++)await new Promise(resolve=>setTimeout(resolve,10));
+        if(!window.testReleaseConfig)throw new Error('Old capture did not reach the held startup');
+        valid=false;selectedStream=newStream;window.testAudioFormat={sampleRate:48000,channels:2,leaseId:'new-tap'};
+        replacement=await startCapture('buddy','synthetic:new','New',{skipOpening:true});replacement.setPaused(true);
+        window.testReleaseConfig();
+        if(!await old||JSON.stringify(window.testAudioStops)!=='["old-tap"]'||newStream.getVideoTracks()[0].readyState!=='live')throw new Error('Stale startup released the replacement audio/source');
+        replacement.stop();replacement=null;
+        if(JSON.stringify(window.testAudioStops)!=='["old-tap","new-tap"]')throw new Error('Replacement did not release its own audio lease');
+      } finally {replacement?.stop();Object.defineProperty(navigator,'userAgent',{configurable:true,value:userAgent});}
+      return {requests:count,overview:[overview.width,overview.height],nativeCrops:4,screenshotFree:true,canceledStartup:true,profileInvalidation:true,sessionToken:true,audioLease:true,failedOutcomeReported:true,automaticRetries:0};
+    } finally {capture?.stop();clearInterval(timer);for(const media of [stream,...extraStreams])media.getTracks().forEach(t=>t.stop());}
   });
   console.log('PASS: real capture controller and worker preserve shared-screen context for ordinary speech and tactical follow-ups; screenshot-free requests, explicit failures and stopped shares stay bounded.',JSON.stringify(result));
 } finally {

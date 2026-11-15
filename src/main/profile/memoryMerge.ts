@@ -27,7 +27,7 @@
 import { mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWrite } from '../../bot/brain/storage/atomicWrite.js';
-import { withFileLock } from '../../bot/brain/storage/fileLock.js';
+import { withMemoryFileLock as withFileLock } from '../../bot/brain/storage/fileLock.js';
 
 interface WorldEntry {
   num: number;

@@ -31,9 +31,9 @@ describe('formatDate', () => {
   });
 
   it('formats a full ISO timestamp', () => {
-    // Midday UTC lands on the same calendar day in every real timezone.
-    const out = formatDate('2026-06-06T12:00:00.000Z');
-    expect(out).toContain('2026');
-    expect(out).toMatch(/Jun/);
+    const iso = '2026-06-06T12:00:00.000Z';
+    expect(formatDate(iso)).toBe(new Date(iso).toLocaleDateString(undefined, {
+      month: 'short', day: 'numeric', year: 'numeric',
+    }));
   });
 });

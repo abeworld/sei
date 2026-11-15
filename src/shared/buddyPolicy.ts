@@ -75,6 +75,8 @@ export const BUDDY_LIMITS = {
   outputWindowMs: 600000,
   outputsPerWindow: 2,
   engagementMs: 120000,
+  /** A scene/audio event is not a topic opener; still leave a direct reply room. */
+  eventReplyGapMs: 15000,
   invitationMs: 600000,
   busyMs: 30000,
 };
@@ -164,9 +166,14 @@ export function buddyAdmission(
   if (c.focus) return "focus";
   if (c.sociability === "quiet") return "quiet";
   if (now < s.busyUntil) return "busy";
-  if (s.lastUser && now - s.lastUser < BUDDY_LIMITS.engagementMs)
+  const event = kind === 'jolt';
+  if (s.lastUser && now - s.lastUser < (event ? BUDDY_LIMITS.eventReplyGapMs : BUDDY_LIMITS.engagementMs))
     return "engaged conversation";
-  if (kind !== "start" && now > s.invitedUntil)
+  // A bounded event reaction is part of watching the explicitly shared source.
+  // Ordinary idle conversation still requires a recent invitation. A jolt is
+  // only a candidate: the model can remain silent, and every attempt consumes
+  // the same cadence/request/exposure budgets below.
+  if (kind !== "start" && !event && now > s.invitedUntil)
     return "unknown availability; invite chat";
   if (s.pending) return "awaiting playback";
   const interval =

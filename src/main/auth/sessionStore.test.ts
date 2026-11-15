@@ -63,6 +63,22 @@ describe('sessionStore', () => {
     expect(await loadJson('sb-x-auth-token')).toBe(JSON.stringify({ access_token: 'abc' }));
   });
 
+  it('preserves concurrent verifier and session writes', async () => {
+    await Promise.all([
+      saveJson('sb-x-auth-token-code-verifier', 'verifier-secret'),
+      saveJson('sb-x-auth-token', 'session'),
+    ]);
+    expect(await loadJson('sb-x-auth-token-code-verifier')).toBe('verifier-secret');
+    expect(await loadJson('sb-x-auth-token')).toBe('session');
+  });
+
+  it('serializes removal with another key save without resurrecting the removed key', async () => {
+    await saveJson('old-session', 'old');
+    await Promise.all([removeJson('old-session'), saveJson('verifier', 'new')]);
+    expect(await loadJson('old-session')).toBeNull();
+    expect(await loadJson('verifier')).toBe('new');
+  });
+
   it('removeJson removes only the targeted key', async () => {
     await saveJson('k1', 'v1');
     await saveJson('k2', 'v2');

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -321,10 +322,12 @@ describe('launchUpdateProgressHelper (fail safe)', () => {
     tmpRoot = mkdtempSync(path.join(tmpdir(), 'sei-upw-test-'));
     scripts = mkdtempSync(path.join(tmpdir(), 'sei-upw-scripts-'));
   });
-  afterEach(() => {
+  afterEach(async () => {
     for (const h of handles.splice(0)) h.kill();
-    rmSync(tmpRoot, { recursive: true, force: true });
-    rmSync(scripts, { recursive: true, force: true });
+    // Termination is asynchronous on Windows: wait for the OS to release the
+    // child's open directory handles before removing this fixture's files.
+    await rm(tmpRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    await rm(scripts, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
   });
 
   it('is ready once the script writes `ready`, with the files and config copied out', async () => {

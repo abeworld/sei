@@ -15,11 +15,35 @@ import {
   reserveBuddy,
   buddyClearDiagnostics,
   beginBuddyActivity,updateBuddyActivity,queueBuddyAudio,stopBuddyActivity,
+  setBuddyActiveSink,
 } from "./buddyService";
 import {updateBuddyFacts} from '../../shared/buddyConversation';
 describe("Buddy delivery lifecycle", () => {
   beforeEach(() => {
+    setBuddyActiveSink(null);
     endBuddy("buddy");
+  });
+  it('notifies shortcut ownership only while an enabled Buddy session exists',async()=>{
+    const sink=vi.fn();setBuddyActiveSink(sink);expect(sink).toHaveBeenLastCalledWith(false);
+    const s=await startBuddy('buddy');expect(sink).toHaveBeenLastCalledWith(true);
+    await buddySet('buddy',{...s.config,enabled:false});expect(sink).toHaveBeenLastCalledWith(false);
+    await buddySet('buddy',{...s.config,enabled:true});expect(sink).toHaveBeenLastCalledWith(true);
+    endBuddy('buddy');expect(sink).toHaveBeenLastCalledWith(false);
+  });
+  it('measures actual first audio separately from queued text',async()=>{
+    const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
+    try {
+      const s=await startBuddy('buddy');beginBuddyActivity(s,'turn',true);
+      s.pending.set('part',{group:'turn',unsolicited:false,complete:async()=>{}});
+      clock.mockReturnValue(1100);queueBuddyAudio(s,'turn');expect(s.activity.firstQueuedMs).toBe(100);expect(s.activity.firstAudioMs).toBeUndefined();
+      clock.mockReturnValue(1350);await buddyDelivery('buddy','part','started');expect(s.activity.firstAudioMs).toBe(350);
+      clock.mockReturnValue(1500);await buddyDelivery('buddy','part','started');expect(s.activity.firstAudioMs).toBe(350);
+    } finally {clock.mockRestore();}
+  });
+  it('refreshes shortcut call ownership after a screenless Buddy setting is saved',async()=>{
+    const sink=vi.fn();setBuddyActiveSink(sink);sink.mockClear();
+    await buddySet('buddy',BuddyConfigSchema.parse({enabled:true,pushToTalk:true}));
+    expect(sink).toHaveBeenCalledOnce();expect(sink).toHaveBeenCalledWith(false);
   });
   it('scopes confirmed facts to the current game/player context without resetting for a goal edit',async()=>{
     const s=await startBuddy('buddy');updateBuddyFacts(s.conversation,"I'm level 28. I'm a Druid.",1);s.conversation.opinion="I'd pick Mage.";

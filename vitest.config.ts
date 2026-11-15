@@ -2,6 +2,17 @@ import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  plugins: [{
+    name: 'test-importable-cli-hashbangs',
+    enforce: 'pre',
+    transform(code, id) {
+      // Vite's SSR export/import prelude otherwise moves a CRLF hashbang
+      // into the function body. CLI fixtures must also remain importable.
+      if (/\.[cm]?js(?:\?|$)/.test(id) && code.startsWith('#!')) {
+        return { code: code.replace(/^#![^\r\n]*/, ''), map: null };
+      }
+    },
+  }],
   // Mirror the renderer build aliases (electron.vite.config.ts) so a test that
   // actually imports a renderer module resolves its `@shared` / `@` value
   // imports at runtime (a bare `import type` is erased, but a value import like

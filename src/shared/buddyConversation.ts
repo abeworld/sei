@@ -6,12 +6,49 @@ export interface BuddyConversation {
   facts:Partial<Record<FactKey,{value:string;at:number}>>;
   lastIntent?:BuddyIntent;
   opinion?:string;
+  /** A user-reported past event, never evidence that the player is dead now. */
+  lastReportedDeath?:{at:number};
+  /** Explicit identity corrections supersede the saved manual player brief. */
+  playerContextInvalidated?:boolean;
+  /** Literal user denial; it suppresses only the matching pinned edition. */
+  deniedEdition?:string;
 }
 export const newBuddyConversation=():BuddyConversation=>({facts:{}});
+export const BUDDY_DEATH_REVIEW_TTL_MS=5*60_000;
 const normalize=(text:string)=>text.toLowerCase().replace(/[’‘]/g,"'").trim();
 const classes='druid|mage|hunter|warrior|rogue|priest|paladin|shaman|warlock|death knight|monk|demon hunter|evoker|wizard|ranger|fighter|sorcerer|bard';
 const ownClass=new RegExp(`\\b(?:i(?:'m| am) (?:actually |currently |now |playing |a |an |my )*|my class is )(${classes})\\b`,'i');
 const version=/\b(3\.3\.5a?|wrath of the lich king|wotlk|classic era|the burning crusade|tbc|retail)\b/i;
+const editionFamily=(value:string)=>/wrath|wotlk|3\.3\.5/i.test(value)?'wrath':/burning crusade|\btbc\b/i.test(value)?'tbc':/classic era/i.test(value)?'era':/retail/i.test(value)?'retail':null;
+
+/** Only the user's own unquoted, non-hypothetical clauses can report an event. */
+function userDeathReport(text:string):{past:boolean;current:boolean;recent:boolean;deniedPast:boolean} {
+  const report={past:false,current:false,recent:false,deniedPast:false};
+  const unquoted=normalize(text).replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|(?<![a-z])'[^'\n]+'(?![a-z])/gi,' ');
+  for(const sentence of unquoted.split(/(?<=[.!?])\s+|[;\n]|,?\s+but\s+/)){
+    const claims=[
+      ...[...sentence.matchAll(/\bi (?:just |actually |really |already )*(?:died|got killed|was killed)\b|\bi was (?:actually |really )?dead\b|\bi(?:'ve| have) (?:just |actually |really |already )*died\b|\bmy character (?:just )?died\b|\b(?:why|how) did i (?:just )?die\b/g)].map(match=>({match,kind:'past' as const})),
+      ...[...sentence.matchAll(/\bi(?:'m| am) (?:actually |really |currently |now )*dead(?!\s+(?:wrong|tired|serious|set|certain|right))\b/g)].map(match=>({match,kind:'current' as const})),
+      ...[...sentence.matchAll(/\bi (?:(?:didn't|did not|haven't|have not) (?:just )?die[d]?|never died|(?:wasn't|was not|was never) dead)\b/g)].map(match=>({match,kind:'denied' as const})),
+    ].sort((a,b)=>a.match.index!-b.match.index!);
+    for(const {match,kind} of claims){
+      const prefix=sentence.slice(0,match.index);
+      // Scope these exclusions before the report: "I died because I could
+      // not escape" is still a report, while "if I died" is hypothetical.
+      if(/\b(?:if|unless|suppose|imagine|whether|would|could|might|maybe|perhaps|pretend|said|says|say|saying|claim|claimed|think|thought|believe|guess|wonder|suspect|tooltip|story|quote)\b/.test(prefix)||/(?:^|\s)'\s*$/.test(prefix))continue;
+      if(sentence.includes('?')&&!/^(?:why|how) did i\b/.test(match[0]))continue;
+      if(/\b(?:(?:doesn't|does not|didn't|did not|don't|do not)\s+(?:mean|imply|prove|show|establish|think)|not\s+(?:proof|evidence))(?:\s+that)?\s*$/i.test(prefix))continue;
+      if(kind==='denied'){
+        report.past=false;report.current=false;report.recent=false;report.deniedPast=true;
+      }else{
+        report[kind]=true;report.deniedPast=false;
+        const after=sentence.slice(match.index!+match[0].length);
+        if(kind==='past'&&(/\bjust\b/.test(match[0])||/^\s+(?:now|right now)\b/.test(after))&&!/\b(?:yesterday|earlier|ago|last (?:fight|night|week|time))\b/.test(after))report.recent=true;
+      }
+    }
+  }
+  return report;
+}
 
 /** Only plain first-person assertions in actual user input establish facts.
  * No screenshot, assistant reply, guide or quoted dialogue writes here.
@@ -20,20 +57,28 @@ const version=/\b(3\.3\.5a?|wrath of the lich king|wotlk|classic era|the burning
  */
 export function updateBuddyFacts(state:BuddyConversation,text:string,now:number):boolean {
   let changed=false;
-  const set=(key:FactKey,value:string)=>{if(state.facts[key]?.value!==value){state.facts[key]={value,at:now};changed=true;}};
-  const clearPlayer=()=>{for(const key of ['playerName','playerClass','playerLevel'] as const){if(state.facts[key])changed=true;delete state.facts[key];}};
+  const invalidatePlayerContext=()=>{if(!state.playerContextInvalidated){state.playerContextInvalidated=true;changed=true;}};
+  const set=(key:FactKey,value:string)=>{if(key==='playerName'||key==='playerClass'||key==='playerLevel')invalidatePlayerContext();if(key==='edition'&&state.deniedEdition!==undefined){delete state.deniedEdition;changed=true;}if(state.facts[key]?.value!==value){state.facts[key]={value,at:now};changed=true;}};
+  const clearPlayer=()=>{invalidatePlayerContext();for(const key of ['playerName','playerClass','playerLevel'] as const){if(state.facts[key])changed=true;delete state.facts[key];}delete state.lastReportedDeath;};
+  if(state.lastReportedDeath&&(now<state.lastReportedDeath.at||now-state.lastReportedDeath.at>BUDDY_DEATH_REVIEW_TTL_MS))delete state.lastReportedDeath;
   for(const sentence of text.slice(0,2000).replace(/[’‘]/g,"'").split(/(?<=[.!?])\s+|\n/)){
     const q=normalize(sentence);
+    const deathReport=userDeathReport(sentence);
+    if(deathReport.deniedPast)delete state.lastReportedDeath;
+    else if(deathReport.past||deathReport.current)state.lastReportedDeath={at:now};
     // An uncertain recognition like "drudge" stays unknown. Questions, reported
     // speech and hypothetical/negated statements are never confirmations.
     if(/[?"“”`]/.test(sentence)||/\b(?:if|suppose|imagine|would|could|whether|said|says|say that|claim|tooltip|chat says|story|quote)\b/.test(q))continue;
+    const deniedName=sentence.match(/\bmy (?:character|char|toon)(?:'s name (?:is not|isn't)| (?:is not|isn't) (?:named|called))\s+([\p{L}\p{N}_-]{2,32})\b/iu);
+    if(deniedName){invalidatePlayerContext();if(normalize(state.facts.playerName?.value??'')===normalize(deniedName[1])){delete state.facts.playerName;changed=true;}continue;}
     if(/\bi(?:'m| am) (?:(?:actually|definitely|absolutely|currently) )?not\b/.test(q)){
       const deniedLevel=q.match(/\bnot (?:level |lvl )?(\d{1,3})\b/);
       if(deniedLevel&&state.facts.playerLevel?.value===deniedLevel[1]){delete state.facts.playerLevel;changed=true;}
       const deniedClass=q.match(new RegExp(`\\bnot (?:playing |a |an )*(${classes})\\b`));
+      if(deniedLevel||deniedClass)invalidatePlayerContext();
       if(deniedClass&&normalize(state.facts.playerClass?.value??'')===deniedClass[1]){delete state.facts.playerClass;changed=true;}
       const deniedEdition=q.match(version);
-      if(deniedEdition&&normalize(state.facts.edition?.value??'')===normalize(deniedEdition[1])){delete state.facts.edition;changed=true;}
+      if(deniedEdition){if(state.deniedEdition!==deniedEdition[1]){state.deniedEdition=deniedEdition[1];changed=true;}const current=state.facts.edition?.value;if(current&&(normalize(current)===normalize(deniedEdition[1])||(editionFamily(current)&&editionFamily(current)===editionFamily(deniedEdition[1])))){delete state.facts.edition;changed=true;}}
       continue;
     }
     const game=q.match(/\b(?:i(?:'m| am) playing|the game is|we(?:'re| are) playing)\s+(?:on )?(world of warcraft|wow|[a-z][a-z0-9 :'-]{1,75})/i);
@@ -41,7 +86,7 @@ export function updateBuddyFacts(state:BuddyConversation,text:string,now:number)
     const isClass=gameName&&new RegExp(`^(?:my |a |an )?(?:${classes})$`,'i').test(gameName);
     if(gameName&&!isClass&&!/^(?:my |a |an |another |an alt|the )/.test(gameName)){
       const value=/^(?:world of warcraft|wow)$/.test(gameName)?'World of Warcraft':gameName;
-      if(state.facts.game?normalize(state.facts.game.value)!==normalize(value):/\b(?:now|switched|different game|another game)\b/.test(q)){clearPlayer();delete state.facts.edition;delete state.opinion;}
+      if(state.facts.game?normalize(state.facts.game.value)!==normalize(value):/\b(?:now|switched|different game|another game)\b/.test(q)){clearPlayer();delete state.facts.edition;delete state.opinion;delete state.deniedEdition;}
       set('game',value);
     }
     const edition=sentence.match(version);
@@ -71,7 +116,11 @@ export function buddyIntent(text:string,previous?:BuddyIntent):BuddyIntent {
   if(previous==='opinion'&&!technical&&/\b(?:what (?:do you think|about)|how about|why|but|mage|druid)\b/.test(q))return 'opinion';
   if(/\b(?:not talking much|just agree|agreeing with me|how are you|what have you been doing|tell me a joke|let's chat)\b/.test(q))return 'social';
   if(/\b(?:interesting fact|trivia|something interesting about)\b/.test(q))return 'question';
-  if(/\b(?:comment|review|critique|what (?:just )?happened|did you see me|how am i doing|am i doing|something (?:interesting|nice)|do something interesting)\b/.test(q))return 'review';
+  if(/\b(?:comment|review|critique|what (?:just )?happened|did you see me|how am i doing|am i doing|what (?:should|could) (?:i|we) have done|how (?:could|should) (?:i|we) have|something (?:interesting|nice)|do something interesting)\b/.test(q))return 'review';
+  // A clear action continuation keeps an advice thread even if speech was
+  // segmented before its object. Explicit social/topic changes above still win.
+  if(previous==='advice'&&/^(?:to|and (?:to|with)|with|against)\b/.test(q)&&/\b(?:slow|escape|kite|interrupt|heal|survive|enemy|opponent|target)\b/.test(q))return 'advice';
+  if(/\b(?:can|could|should) i (?:use|cast|learn|train|equip)\b/.test(q))return 'advice';
   if(/\b(?:(?:can|could) (?:i|we)|(?:think|whether) (?:i|we) (?:can|could)) (?:kill|beat|defeat|win|survive)\b|\b(?:should|recommend|compare|better|best|build|strategy|next|worth|upgrade)\b/.test(q))return 'advice';
   if(/\b(?:see|read|inspect|identify|screen|tooltip|my (?:character|char|toon|level|class|stats|weapon)|what (?:am i|level|class|weapon|is this)|which weapon)\b/.test(q))return 'observation';
   if(/\b(?:what|which|who|where|when|why|how|can|could|explain|tell me)\b/.test(q))return 'question';
@@ -103,21 +152,50 @@ export function buddyConversationNote(state:BuddyConversation,intent:BuddyIntent
 /** Catches known critical contradictions before they reach either TTS or chat.
  * This is a last guard, not an OCR verifier or a substitute for visual accuracy.
  */
-export function guardBuddyReply(state:BuddyConversation,text:string,userText:string):{text:string;reason?:string} {
-  const q=text.replace(/[’‘]/g,"'");
+export function guardBuddyReply(state:BuddyConversation,text:string,userText:string,now=Date.now()):{text:string;reason?:string} {
+  // These checks concern present assertions, not explanations, quoted claims or
+  // hypothetical advice ("if you're dead, release spirit"). Keep the guard
+  // narrow: it cannot validate the semantics of arbitrary natural language.
+  const q=text.replace(/[’‘]/g,"'").replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g,'')
+    .split(/(?<=[.!?])\s+|[;\n]/)
+    .filter(sentence => {
+      const player=sentence.search(/\byou(?:'re| are| have|'ve)?\b|\byour\b/i);
+      return player < 0 || !/\b(?:if|when|unless|whether|suppose|imagine|assuming|once|until)\b/i.test(sentence.slice(0,player));
+    }).join('\n');
   const confirmed=state.facts.playerLevel?.value;
   const claims=[...q.matchAll(/\b(?:you(?:'re| are)|your character(?: is|'s))\s+(?:currently |actually |a )*(?:at )?(?:level|lvl)\s*(\d{1,3})\b|\byour level (?:is|shows)\s*(\d{1,3})\b/gi)];
   if(confirmed&&claims.some(m=>(m[1]??m[2])!==confirmed))return {reason:'player-level-conflict',text:`I'll use the level ${confirmed} you gave me. I can't reliably assign that other level to your character from this view.`};
   const klass=state.facts.playerClass?.value;
   const classClaims=[...q.matchAll(new RegExp(`\\b(?:you(?:'re| are)|your character(?: is|'s))\\s+(?:(?:currently|actually|playing|a|an) |level \\d{1,3} )*(${classes})\\b`,'gi'))];
   if(klass&&classClaims.some(m=>normalize(m[1])!==normalize(klass)))return {reason:'player-class-conflict',text:`You told me you're playing ${klass}. I won't assign another character's class to you.`};
-  const family=(value:string)=>/wrath|wotlk|3\.3\.5/i.test(value)?'wrath':/burning crusade|\btbc\b/i.test(value)?'tbc':/classic era/i.test(value)?'era':/retail/i.test(value)?'retail':null;
+  const family=editionFamily;
   const edition=state.facts.edition?.value;
   const editionClaim=q.match(/\byou(?:'re| are) (?:on|playing) (?:world of warcraft |wow )?(classic era|tbc|the burning crusade|wrath of the lich king|wotlk|retail|3\.3\.5a?)\b/i);
   if(edition&&editionClaim&&family(edition)&&family(editionClaim[1])!==family(edition))return {reason:'edition-conflict',text:`Your confirmed version is ${edition}. I don't have a checked answer for that version yet.`};
-  const death=/\byou(?:'re| are| have|(?:'ve)?)\s+(?:just |now |currently )*(?:dead|died)\b|\byour character (?:is|lies|is lying) (?:dead|on the ground)\b/i.test(q);
-  const reportedDeath=/\bi (?:just )?died\b|\bi(?:'m| am) (?:actually |really )?dead\b/i.test(normalize(userText))&&!/\b(?:never|not|didn't|wasn't)\b/.test(normalize(userText));
-  if(death&&!reportedDeath)return {reason:'unsupported-death',text:"I can't establish a death from this sampled view. Tell me which moment you want feedback on, and I'll focus on the decision that mattered."};
+  const deathClaims=[...q.matchAll(/\byou(?:'re| are| have|(?:'ve)?)\s+(?:just |now |currently )*(?:dead(?!\s+(?:wrong|tired|serious|set|certain|right))|died)\b|\byour character (?:is|lies|is lying) (?:dead|on the ground)\b/gi)];
+  const reported=userDeathReport(userText);
+  const age=state.lastReportedDeath?now-state.lastReportedDeath.at:Infinity;
+  const historicalReport=!reported.deniedPast&&(reported.past||reported.current||(age>=0&&age<=BUDDY_DEATH_REVIEW_TTL_MS));
+  const unsupportedDeath=deathClaims.some(claim=>{
+    // Negation belongs to this claim's immediate description, not to the
+    // whole reply: "doesn't mean you've died, but you've died now" still
+    // contains a separate current-death assertion that must be rejected.
+    const prefix=q.slice(0,claim.index);
+    if(/\b(?:(?:doesn't|does not|didn't|did not|don't|do not)\s+(?:mean|imply|prove|show|establish|say)|not\s+(?:saying|claiming|proof|evidence))(?:\s+that)?\s*$/i.test(prefix))return false;
+    const plainPast=/^you died$/i.test(claim[0]);
+    const freshEvent=/\b(?:just|now|currently)\b/i.test(claim[0])||/^\s+(?:now|again|just now|right now)\b/i.test(q.slice(claim.index!+claim[0].length));
+    if(plainPast&&!freshEvent){
+      // Discussing uncertainty about a past event does not assert a present
+      // death or invent its cause. Keep the requested review available.
+      if(!reported.deniedPast&&/\b(?:i|we) (?:can't|cannot|don't|do not) (?:tell|know|establish|confirm|determine|see|explain) (?:exactly )?(?:why|how)\s*$/i.test(prefix))return false;
+      return !historicalReport;
+    }
+    const currentState=/\bdead\b|\bon the ground\b/i.test(claim[0]);
+    // A prior death report permits discussion of that past event only. It
+    // cannot establish a new death or the player's current alive/dead state.
+    return currentState?!reported.current:!(reported.recent||reported.current);
+  });
+  if(unsupportedDeath)return {reason:'unsupported-death',text:"I can't establish a death from this sampled view. Tell me which moment you want feedback on, and I'll focus on the decision that mattered."};
   return {text};
 }
 

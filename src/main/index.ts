@@ -30,6 +30,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeSplashWindow, createMainWindow, createSplashWindow } from './windowChrome';
 import { registerIpcHandlers, emitCreditsHardStop } from './ipc';
+import { createBuddyShortcuts } from './backseat/buddyShortcuts';
 import { registerFacepackIpc } from './facepack/facepackIpc';
 import { isAnalyticsActive, shutdownAnalytics, capture, captureAppQuit, noteSurface } from './analytics';
 import { reportOnboardingAbandoned } from './onboardingFunnel';
@@ -40,7 +41,7 @@ import { createMinecraftGameModule } from './games/minecraft';
 import { createDontStarveGameModule } from './games/dontstarve';
 import { createStardewGameModule } from './games/stardew';
 import type { GameId, WorldState, WorldStates } from '../shared/gameIpc';
-import { isCallActive, wasCallRecentlyActive, activeCallIds, clearAllCalls, liveCallsNow } from './voice/callState';
+import { isCallActive, wasCallRecentlyActive, activeCallIds, clearAllCalls, liveCallsNow, onCallsChanged } from './voice/callState';
 import { initCallOverlay, closeCallOverlay } from './callOverlay';
 import { trackScopedWrite, isAccountTeardownActive } from './profile/scopeBarrier';
 import { sessionEndProps, isSessionFailure, type SessionEndProps } from './sessionEnd';
@@ -136,6 +137,15 @@ const logger = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+const buddyShortcuts = createBuddyShortcuts({
+  register: (key, callback) => globalShortcut.register(key, callback),
+  unregister: (key) => globalShortcut.unregister(key),
+  send: (action) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IpcChannel.buddy.shortcut, action);
+  },
+  unavailable: (key) => console.warn(`[buddy] shortcut unavailable: ${key}`),
+});
+app.once('will-quit', () => buddyShortcuts.dispose());
 // Startup splash (260728) — shown from whenReady, closed when the main window
 // first paints (or by the failsafe timer).
 let splashWindow: BrowserWindow | null = null;
@@ -1258,6 +1268,19 @@ async function bootstrap(): Promise<void> {
   // harvested clip cross to main.
   {
     const { initBackseatService } = await import('./backseat/backseatService');
+    const { setBuddyActiveSink, buddyGet } = await import('./backseat/buddyService');
+    let watchingBuddy = false;
+    let shortcutGeneration = 0;
+    const refreshBuddyShortcuts = (): void => {
+      const generation = ++shortcutGeneration;
+      void Promise.all(activeCallIds().map(id => buddyGet(id))).then(configs => {
+        if (generation === shortcutGeneration) buddyShortcuts.setActive(watchingBuddy || configs.some(config => config.enabled));
+      }).catch(() => {
+        if (generation === shortcutGeneration) buddyShortcuts.setActive(watchingBuddy);
+      });
+    };
+    onCallsChanged(refreshBuddyShortcuts);
+    setBuddyActiveSink(active => { watchingBuddy = active; refreshBuddyShortcuts(); });
     // 260803: every push goes to the MAIN window, because there is no other
     // one. The always-on-top overlay is gone: sharing is a call feature now and
     // its capture runs in the main renderer, which already has
@@ -1581,14 +1604,6 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
-    if (!app.isPackaged && process.env.SEI_BUDDY_V1 === '1') {
-      for (const [key, action] of [['CommandOrControl+Alt+F', 'focus'], ['CommandOrControl+Alt+I', 'inspect'], ['CommandOrControl+Alt+Shift+I', 'region'], ['CommandOrControl+Alt+Space', 'talk']] as const) {
-        if (!globalShortcut.register(key, () => {
-          for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('buddy:shortcut', action);
-        })) console.warn(`[buddy] shortcut unavailable: ${key}`);
-      }
-      app.once('will-quit', () => globalShortcut.unregisterAll());
-    }
     // If a prior version's "Move to Applications" prompt moved us here from
     // ~/Downloads, trash the leftover copy now that we're running from
     // /Applications. The prompt itself was retired when the macOS download

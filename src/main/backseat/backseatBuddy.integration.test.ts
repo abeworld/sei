@@ -27,6 +27,8 @@ const h = vi.hoisted(() => ({
   webRuns: [] as string[],
   timeline: [] as string[],
   logs: [] as string[],
+  streaming: false,
+  deltas: [] as string[],
   webGate: null as null | {promise:Promise<void>;release:()=>void},
 }));
 
@@ -44,7 +46,8 @@ vi.mock('../llm', () => ({
   buildLlmProvider: async (route:unknown) => { h.routes.push(route); return ({
     kind: 'anthropic',
     model: 'test',
-    call: async (req: { messages: Array<{ content: Array<{ type: string; text?: string }> }> }) => {
+    streaming: h.streaming,
+    call: async (req: { messages: Array<{ content: Array<{ type: string; text?: string }> }>; onTextDelta?: (text: string) => Promise<void> }) => {
       h.fullRequests.push(req as typeof h.fullRequests[number]);
       const last = req.messages[req.messages.length - 1];
       const text = last.content.find((b) => b.type === 'text')?.text ?? '';
@@ -52,6 +55,7 @@ vi.mock('../llm', () => ({
       h.calls.push(kind);
       h.requests.push(text);
       h.contents.push(last.content);
+      for (const delta of h.deltas.splice(0)) await req.onTextDelta?.(delta);
       const gate=h.modelGate;h.modelGate=null;if(gate)await gate.promise;
       const raw=h.rawReplies.shift();if(raw)return {...raw,usage:{},stopReason:'end_turn'};
       return { content: [{ type: 'text', text: h.replies.shift() ?? `${kind} line` }], usage: {}, stopReason: 'end_turn' };
@@ -67,6 +71,10 @@ vi.mock('../chat/chatService', () => ({
   toMessages: () => [],
   isSilenceFiller: (t: string) => t.trim() === '(silence)',
   splitReply: (t: string) => [t],
+  takeSentences: (text: string) => {
+    const match = text.match(/^[\s\S]*[.!?]\s+/);
+    return match ? { sentences: [match[0].trim()], rest: text.slice(match[0].length) } : { sentences: [], rest: text };
+  },
 }));
 vi.mock('../chat/noteLeak', () => ({ isNoteLeak: () => false, stripThoughtTags: (t: string) => t }));
 vi.mock('../chat/continuity', () => ({ readChatContext: async () => ({ summary: '', history: [] }), foldIfDue: async () => {} }));
@@ -119,7 +127,7 @@ function hold(): void {
 describe('integrated Buddy persistence and cancellation', () => {
  beforeEach(() => {
   vi.useFakeTimers({toFake:['Date']}); now+=100000;vi.setSystemTime(now);
-  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.companionGate=null;h.modelGate=null;h.webGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];
+  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.companionGate=null;h.modelGate=null;h.webGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];h.streaming=false;h.deltas=[];
   initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.timeline.push(`said:${m.text}`);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
  afterEach(async()=>{h.appendGate?.release();h.companionGate?.release();await endBackseat(CH);vi.useRealTimers();});
@@ -129,6 +137,43 @@ describe('integrated Buddy persistence and cancellation', () => {
   expect(h.routes[0]).toMatchObject({reasoning:'deep'});
   await tick('user','Ask me a trivia question');
   expect(h.routes[1]).toEqual({});
+ });
+ it('injects locally sourced WoW prerequisites without an extra inference or web call',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  const config=await buddyGet(CH);
+  await buddySet(CH,{...config,selectedProfileId:'wow',profiles:[{id:'wow',title:'World of Warcraft',version:'3.3.5a',playerContext:'level 22 hunter',notes:'',spoilers:'hints-first'}]});
+  await tick('user','What spell should I use to slow the enemy?');
+  const prompt=h.contents[0].filter(block=>block.type==='text').map(block=>block.text).join('\n');
+  expect(prompt).toContain('LOCAL KNOWLEDGE: WoW');expect(prompt).toContain('Concussive Shot');
+  expect(prompt).toContain('learned and usable now are UNKNOWN');
+  expect(h.calls).toHaveLength(1);expect(h.webRuns).toEqual([]);
+  await tick('user','Can I use Steady Shot at my level?');
+  const spell=h.contents[1].filter(block=>block.type==='text').map(block=>block.text).join('\n');
+  expect(spell).toContain('ineligible-warning');expect(spell).toContain('above the confirmed level 22');
+  expect(h.logs.some(line=>line.includes('"event":"knowledge"')&&line.includes('wow-3.3.5a'))).toBe(true);
+ });
+ it('switches edition-scoped packs without retaining confirmed player facts from the old game',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  const config=await buddyGet(CH);
+  await tick('user',"I'm a Hunter. I'm level 22.");
+  await buddySet(CH,{...config,selectedProfileId:'cod',profiles:[{id:'cod',title:'Call of Duty: Modern Warfare 4 DMZ',version:'2026 / Season 1 DMZ',notes:'',spoilers:'hints-first'}]});
+  await tick('user','Should I extract with my loot or push another objective?');
+  const prompt=h.contents.at(-1)!.filter(block=>block.type==='text').map(block=>block.text).join('\n');
+  expect(prompt).toContain('LOCAL KNOWLEDGE: Modern Warfare 4 DMZ');
+  expect(prompt).not.toContain('"playerClass":');expect(prompt).not.toContain('Concussive Shot');
+  await buddySet(CH,{...config,selectedProfileId:'cod',profiles:[{id:'cod',title:'Call of Duty: Modern Warfare II DMZ',version:'2022',notes:'',spoilers:'hints-first'}]});
+  await tick('user','Should I extract with my loot?');
+  expect(h.contents.at(-1)!.some(block=>block.text?.includes('LOCAL KNOWLEDGE:'))).toBe(false);
+ });
+ it('streams a qualified death review instead of replacing it with the unsupported-current-death fallback',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await tick('user','I died because I could not escape.');
+  h.said=[];h.streaming=true;
+  const reply="I can't tell why you died from this sampled view. Tell me what happened during the final pull.";
+  h.deltas=[reply+' '];h.replies=[reply];
+  await tick('user','What should I have done better if you think to not die here?');
+  expect(h.said.join(' ')).toContain("I can't tell why you died");
+  expect(h.said.join(' ')).not.toContain("I can't establish a death");
  });
  it('uses the current goal/mode for quick help and does not carry them across profiles',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');const cfg=await buddyGet(CH);
@@ -196,6 +241,71 @@ describe('integrated Buddy persistence and cancellation', () => {
   await startBackseat(CH,'window:1:0','Game','voice');
   await handleTick({characterId:CH,kind:'user',text:'What weapon am I having?',grid:'data:image/jpeg;base64,MONTAGE',capturedAt:now,frameAges:[],detail:{current:{dataUrl:'data:image/jpeg;base64,OVERVIEW',capturedAt:now,width:2560,height:1440,sourceWidth:3840,sourceHeight:2160,tiles:[{dataUrl:'data:image/jpeg;base64,NATIVE',capturedAt:now,width:2048,height:1152,x:0,y:0}]}}});
   const serialized=JSON.stringify(h.contents[0]);expect(serialized).toContain('NATIVE');expect(serialized).toContain('CURRENT native text crop');expect(serialized).not.toContain('MONTAGE');
+ });
+ it('retains chronological evidence alongside a current view for event review',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await handleTick({characterId:CH,kind:'user',text:'What just happened?',grid:'data:image/jpeg;base64,TIMELINE',capturedAt:now-1000,frameAges:[6,3,.2],detail:{current:{dataUrl:'data:image/jpeg;base64,CURRENT',capturedAt:now,width:2560,height:1440}}});
+  const payload=JSON.stringify(h.contents[0]);expect(payload).toContain('TIMELINE');expect(payload).toContain('CURRENT');expect(payload).toContain('RECENT TIMELINE');expect(payload).toContain('6, 3, 0.2');
+ });
+ it('rejects a late tick from a replaced share before facts, persistence or model work',async()=>{
+  const old=await startBackseat(CH,'window:1:0','Old','voice');
+  await startBackseat(CH,'window:2:0','New','voice');
+  const persistedBefore=[...h.appended];
+  expect(await handleTick({sessionId:old.sessionId,characterId:CH,kind:'user',text:"I'm level 99",grid:'data:image/jpeg;base64,OLD',capturedAt:now,frameAges:[0]})).toBe('dropped');
+  expect(h.calls).toEqual([]);expect(h.appended).toEqual(persistedBefore);
+ });
+ it('admits an event candidate without treating game audio as busy and throttles a silent attempt',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.replies.push('(silence)');
+  expect(await handleTick({characterId:CH,kind:'jolt',joltReason:'gain',transcript:'game character speech',grid:'data:image/jpeg;base64,EVENT',capturedAt:now,frameAges:[6,0]})).toBe('silent');
+  expect(h.calls).toHaveLength(1);expect(h.requests[0]).toContain('EVENT CANDIDATE');
+  expect(await tick('jolt')).toBe('dropped');expect(h.calls).toHaveLength(1);
+ });
+ it('streams a guarded requested sentence before generation completes without replaying it',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.streaming=true;
+  h.deltas=['The target is behind you. ', 'Check your map.'];h.replies.push('The target is behind you. Check your map.');
+  let release!:()=>void;h.modelGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  const pending=tick('user','Do you see my target?');await flush();
+  expect(h.said).toEqual(['The target is behind you.']);
+  expect(buddyDiagnostics(CH).activity?.generation).toBe('thinking');
+  release();expect(await pending).toBe('spoke');
+  expect(h.said).toEqual(['The target is behind you.','Check your map.']);
+ });
+ it('applies the fact guard before streaming and never speaks the rejected remainder',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.streaming=true;
+  h.deltas=["You're dead. ", 'Run to the graveyard.'];h.replies.push("You're dead. Run to the graveyard.");
+  await tick('user','Do you see me?');
+  expect(h.said).toHaveLength(1);expect(h.said[0]).toContain("can't establish a death");expect(h.said.join(' ')).not.toContain('graveyard');
+ });
+ it('an entirely streamed answer advances last-spoken visual context for the next turn',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.streaming=true;
+  h.deltas=['That target is visible. '];h.replies.push('That target is visible.');
+  await handleTick({characterId:CH,kind:'user',text:'Do you see my target?',grid:'data:image/jpeg;base64,NOW',gridSmall:'data:image/jpeg;base64,SPOKEN_VIEW',capturedAt:now,frameAges:[0]});
+  expect(h.said).toEqual(['That target is visible.']);
+  await tick('user','Can you see the screen?');
+  expect(JSON.stringify(h.contents[1])).toContain('SPOKEN_VIEW');
+ });
+ it('a silent turn does not replace the last-spoken visual context',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  await handleTick({characterId:CH,kind:'user',text:'Do you see my target?',grid:'data:image/jpeg;base64,NOW',gridSmall:'data:image/jpeg;base64,SPOKEN_VIEW',capturedAt:now,frameAges:[0]});
+  h.replies.push('(silence)');
+  await handleTick({characterId:CH,kind:'user',text:'Do you see this?',grid:'data:image/jpeg;base64,SILENT',gridSmall:'data:image/jpeg;base64,SILENT_VIEW',capturedAt:now,frameAges:[0]});
+  await tick('user','Can you see the screen?');
+  const payload=JSON.stringify(h.contents[2]);expect(payload).toContain('SPOKEN_VIEW');expect(payload).not.toContain('SILENT_VIEW');
+ });
+ it('never streams unchecked substantive text before a research decision',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.streaming=true;h.deltas=['An unchecked recommendation. '];h.replies.push('A checked answer.');
+  let release!:()=>void;h.modelGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  const pending=tick('user','Which build is best?');await flush();expect(h.said).toEqual([]);
+  release();await pending;expect(h.said).toEqual(['A checked answer.']);
+ });
+ it('a same-id profile edit cancels the unspoken streamed tail and its persistence',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.streaming=true;
+  h.deltas=['The target is visible. ', 'Keep following it.'];h.replies.push('The target is visible. Keep following it.');
+  let release!:()=>void;h.modelGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  const pending=tick('user','Do you see the target?');await flush();expect(h.said).toEqual(['The target is visible.']);
+  const cfg=await buddyGet(CH);await buddySet(CH,{...cfg,profiles:cfg.profiles.map(p=>({...p,version:'another edition'}))});
+  release();expect(await pending).toBe('aborted');expect(h.said).toEqual(['The target is visible.']);
+  await buddyDelivery(CH,h.speech[0].id,'completed');expect(h.appended.some(row=>row.startsWith('companion:'))).toBe(false);
  });
  it('includes visual evidence for a character-name question instead of a text-only request',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');

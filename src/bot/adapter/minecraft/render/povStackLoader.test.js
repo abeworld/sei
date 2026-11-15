@@ -3,6 +3,7 @@
 // heavy requires run one per event-loop turn, and a failed load is final for
 // the session (and says so in the log with its timings).
 import { describe, it, expect, vi } from 'vitest'
+import { join, normalize } from 'node:path'
 import { createPovStackLoader } from './povStackLoader.js'
 
 function dirent(name, parentPath) {
@@ -17,17 +18,17 @@ function harness({ requireFails = null, importFails = false } = {}) {
     return {}
   }
   pvRequire.resolve = (id) => {
-    if (id === 'three') return '/pv/node_modules/three/build/three.js'
+    if (id === 'three') return join('/pv', 'node_modules', 'three', 'build', 'three.js')
     if (id === 'node-canvas-webgl/package.json') throw new Error('not here') // falls back to pvRequire
     const name = id.replace('/package.json', '')
-    return `/nm/${name}/package.json`
+    return join('/nm', name, 'package.json')
   }
   const readdirFn = vi.fn(async (dir) => {
-    if (dir === '/nm/canvas/build/Release') {
+    if (dir === join('/nm', 'canvas', 'build', 'Release')) {
       return [dirent('canvas.node', dir), dirent('libcairo-2.dll', dir), dirent('libpango.so.1.0', dir), dirent('notes.txt', dir)]
     }
-    if (dir === '/nm/gl/build/Release') return [dirent('webgl.node', dir), dirent('ANGLE.a', dir)]
-    if (dir === '/nm/prismarine-viewer/viewer') return [dirent('index.js', dir), dirent('entities.json', `${dir}/lib`)]
+    if (dir === join('/nm', 'gl', 'build', 'Release')) return [dirent('webgl.node', dir), dirent('ANGLE.a', dir)]
+    if (dir === join('/nm', 'prismarine-viewer', 'viewer')) return [dirent('index.js', dir), dirent('entities.json', join(dir, 'lib'))]
     throw new Error('ENOENT')
   })
   const readFileFn = vi.fn(async (f) => {
@@ -55,14 +56,14 @@ describe('createPovStackLoader', () => {
     const firstRequire = h.events.findIndex((e) => e.startsWith('require:'))
     const reads = h.events.filter((e) => e.startsWith('read:'))
     expect(reads).toEqual([
-      'read:/nm/canvas/build/Release/canvas.node',
-      'read:/nm/canvas/build/Release/libcairo-2.dll',
-      'read:/nm/canvas/build/Release/libpango.so.1.0',
-      'read:/nm/gl/build/Release/webgl.node',
-      'read:/pv/node_modules/three/build/three.js',
-      'read:/nm/prismarine-viewer/viewer/index.js',
-      'read:/nm/prismarine-viewer/viewer/lib/entities.json',
-    ])
+      '/nm/canvas/build/Release/canvas.node',
+      '/nm/canvas/build/Release/libcairo-2.dll',
+      '/nm/canvas/build/Release/libpango.so.1.0',
+      '/nm/gl/build/Release/webgl.node',
+      '/pv/node_modules/three/build/three.js',
+      '/nm/prismarine-viewer/viewer/index.js',
+      '/nm/prismarine-viewer/viewer/lib/entities.json',
+    ].map(file => `read:${normalize(file)}`))
     expect(h.events.lastIndexOf(reads[reads.length - 1])).toBeLessThan(firstRequire)
   })
 

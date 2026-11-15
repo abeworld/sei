@@ -17,15 +17,12 @@
  * chat turn) to the compactor's `anthropic.call()` interface. One compactor,
  * one prompt, two surfaces.
  *
- * RACE GUARD — the bot process may be compacting the same file:
- *   - The file lock serializing MEMORY.md writers (fileLock.js) is IN-PROCESS
- *     only, so main must not compact while a bot for this character is live.
- *     isCharacterSummoned (botSupervisor, includes pending summons) gates every
- *     pass; the summon side needs no gate because the bot only compacts after
- *     its own remember() calls, which cannot happen before main's pass ends...
- *     except across the summon boundary — for that window the compactor's own
- *     lost-update guard (re-read + discard on drift before writing) bounds the
- *     damage to "this pass is discarded", never a lost entry.
+ * SHARED MEMORY TRANSACTIONS:
+ *   - All memory mutations, including the compactor's snapshot check and
+ *     replacement, use withMemoryFileLock across main and game processes.
+ *     A model call holds no lock; a changed snapshot is discarded at commit.
+ *   - isCharacterSummoned (including pending summons) still avoids paying for
+ *     duplicate compaction work while the bot's own compactor is available.
  *   - Single-flight per character within main (this module's inFlight set, on
  *     top of the compactor instance's own inFlight flag).
  *
@@ -189,9 +186,9 @@ export async function maybeCompactChatMemory(characterId: string): Promise<boole
     }
     if (size < CHAT_COMPACTION_TRIGGER_BYTES) return false;
 
-    // Race guard: never compact while this character's bot process is live —
-    // it runs its own compactor over the same file and the write lock is
-    // in-process only. Dynamic import keeps the module graph acyclic
+    // Avoid duplicate model work while the bot's own compactor is available.
+    // The shared memory transaction also covers a summon during inference.
+    // Dynamic import keeps the module graph acyclic
     // (botSupervisor statically imports continuity, which imports this file).
     const { isCharacterSummoned } = await import('../botSupervisor');
     if (isCharacterSummoned(characterId)) return false;

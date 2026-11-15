@@ -20,11 +20,28 @@ import {
   applyCallReport,
   endCallFromCompanion,
   liveCallsNow,
+  onCallsChanged,
 } from './callState';
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-26T12:00:00Z'));
+});
+
+describe('call lifetime observers', () => {
+  it('publishes dial, hangup and account teardown, and supports disposal', () => {
+    const snapshots: boolean[] = [];
+    const off = onCallsChanged(() => snapshots.push(isCallActive('sui')));
+    setCallActive('sui', true);
+    setCallActive('sui', false);
+    setCallActive('sui', true);
+    closeAllCallsFromMain();
+    expect(snapshots).toEqual([true, false, true, false]);
+    off();
+    setCallActive('sui', true);
+    clearAllCalls();
+    expect(snapshots).toHaveLength(4);
+  });
 });
 afterEach(() => {
   clearAllCalls();

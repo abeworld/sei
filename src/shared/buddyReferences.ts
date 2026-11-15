@@ -15,7 +15,8 @@ const urls = (text: string): string[] => [...new Set(text.match(/https?:\/\/[^\s
 }).slice(0, 3).map(u => u.slice(0, 500));
 
 /** Local notes only. Sources are supplied by the user, never fetched or verified. */
-export function lookupBuddyReferences(config: BuddyConfig, query: string): BuddyReferenceHit[] {
+export function lookupBuddyReferences(config: BuddyConfig, query: string, maxChars = 4000): BuddyReferenceHit[] {
+  const budget = Number.isFinite(maxChars) ? Math.max(0, Math.min(4000, Math.floor(maxChars))) : 0;
   const profile = config.profiles.find(p => p.id === config.selectedProfileId);
   if (!profile) return [];
   const plainQuery = query.trim().replace(/^(?:(?:hint only|full solution|think it through|look this up online):\s*|inspect this view\.\s*)+/i, '');
@@ -42,7 +43,7 @@ export function lookupBuddyReferences(config: BuddyConfig, query: string): Buddy
   for (const match of matches.slice(0, 8)) {
     const hit = {title: profile.title, version: profile.version || 'version unknown', heading: match.heading,
       line: match.line, text: match.text.slice(0, 1000), sources: match.sources};
-    if (formatBuddyReferences([...hits, hit]).length > 4000) break;
+    if (formatBuddyReferences([...hits, hit]).length > budget) break;
     hits.push(hit);
   }
   return hits;

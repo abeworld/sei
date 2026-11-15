@@ -76,7 +76,7 @@ describe('scanner helpers (SMAPI GameScanner logic port)', () => {
 
   it('lists SMAPI default folders per OS, the custom targets path, and the store from the path', () => {
     expect(defaultInstallPaths('darwin', '/Users/x')).toEqual([
-      '/Users/x/Library/Application Support/Steam/steamapps/common/Stardew Valley/Contents/MacOS',
+      path.join('/Users/x', 'Library/Application Support/Steam/steamapps/common/Stardew Valley/Contents/MacOS'),
       '/Applications/Stardew Valley.app/Contents/MacOS',
     ]);
     const win = defaultInstallPaths('win32', 'C:\\Users\\x');

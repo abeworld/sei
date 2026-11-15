@@ -23,6 +23,7 @@ import {INSPECTION_TTL_MS} from './inspectionSnapshot';
 import { sei } from '../ipcClient';
 import { buddyCommand } from '@shared/buddyPolicy';
 import { buddyNeedsVisualDetail, BUDDY_CAPTURE_WIDTH, BUDDY_CAPTURE_HEIGHT } from '@shared/buddyVisual';
+import { buddyContextKey, buddyNeedsTemporalEvidence } from '@shared/buddyEvidence';
 import { useBuddyStore,beginBuddyQuestion } from '../stores/useBuddyStore';
 import {
   BUFFER_MS,
@@ -164,7 +165,7 @@ let active: CaptureHandle | null = null;
  */
 type AudioSource =
   | { kind: 'track'; track: MediaStreamTrack }
-  | { kind: 'tap'; sampleRate: number; channels: number }
+  | { kind: 'tap'; sampleRate: number; channels: number; leaseId?: string }
   | { kind: 'none' };
 
 /** Gain metering window: ~32 ms at 16 kHz, close to the old analyser's. */
@@ -397,7 +398,7 @@ function startAudioPipeline(
     stop: () => {
       off();
       void writer?.close().catch(() => {});
-      void sei.backseatAudioStop().catch(() => {});
+      if (source.leaseId) void sei.backseatAudioStop(source.leaseId).catch(() => {});
     },
   };
 }
@@ -407,6 +408,9 @@ export async function startCapture(
   sourceId: string,
   sourceName: string,
   opts: {
+    sessionId?: string;
+    /** Startup was canceled before capture finished opening. */
+    valid?: () => boolean;
     /** 261004: the shared window went away (the OS ended the track), after
      *  capture was torn down. 261023: the owner decides what that means
      *  (look for the window again, or end the session with 'capture_lost');
@@ -419,10 +423,18 @@ export async function startCapture(
 ): Promise<CaptureHandle> {
   stopCapture();
   const { stream, audioSource } = await openStream(sourceId, !!useBuddyStore.getState().configs[characterId]?.enabled);
+  const cancelStartup = (): void => {
+    stream.getTracks().forEach(t => t.stop());
+    if (audioSource.kind === 'tap' && audioSource.leaseId) void sei.backseatAudioStop(audioSource.leaseId).catch(() => {});
+  };
+  if (opts.valid?.() === false) {
+    cancelStartup();
+    throw new Error('Screen sharing was stopped.');
+  }
   const videoTrack = stream.getVideoTracks()[0];
   if (!videoTrack) {
     stream.getTracks().forEach((t) => t.stop());
-    if (audioSource.kind === 'tap') void sei.backseatAudioStop().catch(() => {});
+    if (audioSource.kind === 'tap' && audioSource.leaseId) void sei.backseatAudioStop(audioSource.leaseId).catch(() => {});
     throw new Error('The shared window produced no video.');
   }
 
@@ -435,6 +447,11 @@ export async function startCapture(
     if (cfg?.chat_language) language = cfg.chat_language;
   } catch {
     /* English is the right default */
+  }
+  if (opts.valid?.() === false) {
+    cancelStartup();
+    worker.terminate();
+    throw new Error('Screen sharing was stopped.');
   }
 
   // ── The switch dwell (260806) ───────────────────────────────────────────
@@ -689,7 +706,7 @@ export async function startCapture(
   /** Grid latched when the player began speaking or typing. */
   let held: Grid | null = null;
   const offBuddyProfile=useBuddyStore.subscribe((next,prev)=>{
-    if(next.configs[characterId]?.selectedProfileId!==prev.configs[characterId]?.selectedProfileId){held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;}
+    if(buddyContextKey(next.configs[characterId])!==buddyContextKey(prev.configs[characterId])){held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;}
   });
   /** Single-flight guard so a burst of keystrokes composites once, not once
    *  per character — the "avoid overloading" case. */
@@ -716,6 +733,7 @@ export async function startCapture(
     );
     try {
       return await sei.backseatTick({
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
         characterId,
         kind,
         grid: grid.dataUrl,
@@ -1011,7 +1029,7 @@ export async function startCapture(
       if (stopped) {if(options?.detail || options?.conversationOnly || options?.awaitOutcome)throw new Error('Share ended. Start a new share before asking.');return;}
       const pendingQuestion=useBuddyStore.getState().configs[characterId]?.enabled?beginBuddyQuestion(characterId):null;
       try {
-      const profileKey=()=>{const c=useBuddyStore.getState().configs[characterId];return JSON.stringify(c?.profiles.find(p=>p.id===c.selectedProfileId));};
+       const profileKey=()=>buddyContextKey(useBuddyStore.getState().configs[characterId]);
       const sendProfile=profileKey();
       const sendValid=()=>{
         const valid=!stopped && (pendingQuestion?.valid()??true) && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
@@ -1034,7 +1052,7 @@ export async function startCapture(
         if (!sendValid()) return;
         // No compositor, detail capture or game-audio transcription flush.
         pendingQuestion?.finish();
-        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],conversationOnly:true,awaitOutcome:true});
+        const outcome=await sei.backseatTick({sessionId:opts.sessionId,characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],conversationOnly:true,awaitOutcome:true});
         if (outcome!=='spoke' && !(outcome==='silent' && command)) throw new Error(`Follow-up did not produce an answer (${outcome??'not acknowledged'}). Wait or stop the current answer before retrying.`);
         return;
       }
@@ -1053,7 +1071,7 @@ export async function startCapture(
       if (!sendValid())return;
       const visual = !!useBuddyStore.getState().configs[characterId]?.enabled;
       const nativeDetail = visual && (!!options?.detail || buddyNeedsVisualDetail(text));
-      const referent = nativeDetail && !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
+       const referent = (nativeDetail || buddyNeedsTemporalEvidence(text)) && !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
       heldDetail = null;
       // A temporarily empty montage ring does not mean the native frame is unavailable.
       // Every ordinary Buddy question gets a fresh overview. The classifier
@@ -1064,7 +1082,7 @@ export async function startCapture(
       const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
       if (!grid) {
         pendingQuestion?.finish();
-        const outcome=await sei.backseatTick({characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(needsOutcome?{awaitOutcome:true}:{})});
+        const outcome=await sei.backseatTick({sessionId:opts.sessionId,characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(needsOutcome?{awaitOutcome:true}:{})});
         requireAnswer(outcome);
         return;
       }

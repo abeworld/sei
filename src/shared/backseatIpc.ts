@@ -586,6 +586,8 @@ export interface BackseatDetail {
 }
 
 export interface BackseatTick {
+  /** Owning main-process share. A late tick from a replaced capture is rejected. */
+  sessionId?: string;
   /** Explicit text follow-up: do not attach images or shared game audio. */
   conversationOnly?: boolean;
   /** Explicit region inspection waits for the result; normal capture ticks stay nonblocking. */
@@ -664,6 +666,7 @@ export interface BackseatLine {
 }
 
 export interface BackseatState {
+  sessionId?: string;
   characterId: string;
   phase: BackseatPhase;
   mode: BackseatMode;

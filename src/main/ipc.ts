@@ -10,6 +10,7 @@ import { BuddyConfigSchema } from '../shared/buddyPolicy';
  *   - PATTERNS §"Zod validation at every external boundary"
  */
 import { ipcMain, BrowserWindow, app } from 'electron';
+import { withProfileOperation } from './profile/scopedOperation';
 import { z } from 'zod';
 import {
   IpcChannel,
@@ -59,7 +60,7 @@ import {
 import { extractKnowledgeText, KNOWLEDGE_ENTRY_MAX_BYTES } from './knowledge/extractText';
 import { scanRecovery, repairRecovery, dismissRecovery } from './recovery/recoveryService';
 import { libraryCharacterCount } from './uniqueGeneration';
-import { paths } from './paths';
+import { paths, getActiveScope } from './paths';
 import {
   saveApiKey,
   hasApiKey,
@@ -1275,21 +1276,24 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   const portraitRegenInflight = new Map<string, Promise<PortraitRegenResult>>();
   ipcMain.handle(IpcChannel.chars.portraitRegenerate, (_event, idArg: unknown): Promise<PortraitRegenResult> => {
     const id = z.string().uuid().parse(idArg);
-    const running = portraitRegenInflight.get(id);
+    const key = `${getActiveScope()}:${id}`;
+    const running = portraitRegenInflight.get(key);
     if (running) return running;
     const promise = (async (): Promise<PortraitRegenResult> => {
       try {
-        const { regeneratePortrait } = await import('./uniqueGeneration');
-        return await regeneratePortrait({ characterId: id });
+        return await withProfileOperation(async () => {
+          const { regeneratePortrait } = await import('./uniqueGeneration');
+          return regeneratePortrait({ characterId: id });
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.warn(`[sei] chars:portrait-regenerate unexpected throw: ${message}`);
         return { ok: false, code: 'generation_failed', message };
       } finally {
-        portraitRegenInflight.delete(id);
+        portraitRegenInflight.delete(key);
       }
     })();
-    portraitRegenInflight.set(id, promise);
+    portraitRegenInflight.set(key, promise);
     return promise;
   });
 
@@ -1681,6 +1685,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const tick = z
       .object({
         characterId: IdSchema,
+        sessionId: z.string().max(100).optional(),
         kind: z.enum(['user', 'start', 'jolt', 'idle']),
         grid: z.string().max(8_000_000),
         // 260804: this was MISSING, and zod strips what it does not declare, so
@@ -1739,9 +1744,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // running capture (260803, replacing a send to the removed overlay window).
     return await startAudioTap(event.sender);
   });
-  ipcMain.handle(IpcChannel.backseat.audioStop, async () => {
+  ipcMain.handle(IpcChannel.backseat.audioStop, async (_event, leaseIdRaw: unknown) => {
+    const leaseId = z.string().max(100).optional().parse(leaseIdRaw);
     const { stopAudioTap } = await import('./backseat/audioTap');
-    stopAudioTap();
+    stopAudioTap(leaseId);
   });
   // What is on the shared surface right now (260804), read from the window
   // list because only main can see it. Polled by the capture controller, so the
@@ -2366,14 +2372,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // ── Live2D avatar store + overlay window controls (260804) ─────────────
 
   ipcMain.handle(IpcChannel.avatar.import, async (_event, idArg: unknown, zipArg: unknown) => {
-    const id = IdSchema.parse(idArg);
-    if (!(zipArg instanceof ArrayBuffer) && !ArrayBuffer.isView(zipArg)) {
-      throw new Error('avatar import expects zip bytes');
-    }
-    const bytes = zipArg instanceof ArrayBuffer ? Buffer.from(zipArg) : Buffer.from(zipArg.buffer, zipArg.byteOffset, zipArg.byteLength);
-    const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
-    if (bytes.byteLength > AVATAR_ZIP_MAX_BYTES) throw new Error('avatar zip too large');
-    return importAvatarZip(id, bytes);
+    return withProfileOperation(async () => {
+      const id = IdSchema.parse(idArg);
+      if (!(zipArg instanceof ArrayBuffer) && !ArrayBuffer.isView(zipArg)) {
+        throw new Error('avatar import expects zip bytes');
+      }
+      const bytes = zipArg instanceof ArrayBuffer ? Buffer.from(zipArg) : Buffer.from(zipArg.buffer, zipArg.byteOffset, zipArg.byteLength);
+      const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
+      if (bytes.byteLength > AVATAR_ZIP_MAX_BYTES) throw new Error('avatar zip too large');
+      return importAvatarZip(id, bytes);
+    });
   });
 
   // Cloud avatar download (260819): main resolves the URL from the character
@@ -2381,18 +2389,19 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // this handler can never be pointed at an arbitrary URL. The fetched zip
   // rides the exact same import/normalization pipeline as a local upload.
   ipcMain.handle(IpcChannel.avatar.download, async (_event, idArg: unknown) => {
-    const id = IdSchema.parse(idArg);
-    const { getCharacter } = await import('./characterStore');
-    const { cloudAvatarOf } = await import('../shared/characterSchema');
-    const character = await getCharacter(id);
-    const ref = character ? cloudAvatarOf(character) : null;
-    if (!ref) throw new Error('character has no cloud avatar');
-    const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
-    const res = await fetch(ref.url);
-    if (!res.ok) throw new Error(`avatar download failed: ${res.status}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.byteLength > AVATAR_ZIP_MAX_BYTES) throw new Error('avatar zip too large');
-    return importAvatarZip(id, bytes);
+    return withProfileOperation(async ({ signal, assertCurrent }) => {
+      const id = IdSchema.parse(idArg);
+      const { getCharacter } = await import('./characterStore');
+      const { cloudAvatarOf } = await import('../shared/characterSchema');
+      const character = await getCharacter(id);
+      const ref = character ? cloudAvatarOf(character) : null;
+      if (!ref) throw new Error('character has no cloud avatar');
+      const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
+      const { downloadAvatarZip } = await import('./avatar/avatarDownload');
+      const bytes = await downloadAvatarZip(ref.url, AVATAR_ZIP_MAX_BYTES, signal);
+      assertCurrent();
+      return importAvatarZip(id, bytes);
+    });
   });
 
   ipcMain.handle(IpcChannel.avatar.get, async (_event, idArg: unknown) => {
@@ -3308,28 +3317,32 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // synchronously (before any await) so near-simultaneous calls can't race
   // past the check.
   let genInflight: {
+    scope: string;
     promise: Promise<GenerateUniqueResult>;
     requestIdRef: { current: string };
   } | null = null;
   ipcMain.handle(IpcChannel.gen.start, (_event, argsRaw: unknown): Promise<GenerateUniqueResult> => {
     const args = GenerateUniqueSchema.parse(argsRaw);
-    if (genInflight) {
+    const scope = getActiveScope();
+    if (genInflight && genInflight.scope === scope) {
       genInflight.requestIdRef.current = args.requestId;
       return genInflight.promise;
     }
     const requestIdRef = { current: args.requestId };
     const promise = (async (): Promise<GenerateUniqueResult> => {
       try {
-        const { generateUnique } = await import('./uniqueGeneration');
-        return await generateUnique(args, {
-          emit: (stage, status, message) => {
-            // Stage errors are non-fatal for portrait/skin and the renderer
-            // only shows a summary line — log the detail here or it's lost.
-            if (status === 'error') {
-              console.warn(`[sei] gen:${stage} error: ${message ?? 'unknown'}`);
-            }
-            deps.sendGenProgress({ requestId: requestIdRef.current, stage, status, message });
-          },
+        return await withProfileOperation(async () => {
+          const { generateUnique } = await import('./uniqueGeneration');
+          return await generateUnique(args, {
+            emit: (stage, status, message) => {
+              // Stage errors are non-fatal for portrait/skin and the renderer
+              // only shows a summary line — log the detail here or it's lost.
+              if (status === 'error') {
+                console.warn(`[sei] gen:${stage} error: ${message ?? 'unknown'}`);
+              }
+              deps.sendGenProgress({ requestId: requestIdRef.current, stage, status, message });
+            },
+          });
         });
       } catch (err) {
         // Backstop: generateUnique is written to never throw for expected
@@ -3339,10 +3352,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         console.warn(`[sei] gen:start unexpected throw: ${message}`);
         return { ok: false, code: 'generation_failed', message };
       } finally {
-        genInflight = null;
+        if (genInflight?.requestIdRef === requestIdRef) genInflight = null;
       }
     })();
-    genInflight = { promise, requestIdRef };
+    genInflight = { scope, promise, requestIdRef };
     return promise;
   });
 

@@ -73,6 +73,30 @@ jobs:
           node scripts/build-game-pack.mjs stardew --platform any --arch any --skip-build --out "$RUNNER_TEMP/packs"
           ls -la "$RUNNER_TEMP/packs"
 
+  buddy-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      # Buddy uses browser capture and synthetic devices in qualification.
+      # Minecraft native GL builds remain covered by the existing Linux job.
+      - name: Install offline qualification dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/patch-package/index.js --error-on-fail --error-on-warn
+          node node_modules/electron/install.js
+      - name: Qualify the complete Buddy journey
+        run: npm run verify:buddy -- --logs-dir "$env:RUNNER_TEMP/buddy-verification"
+      - name: Retain qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buddy-windows-verification
+          path: ${{ runner.temp }}/buddy-verification
+
   # 260925 backseat act (M0 spike): the macOS input helper only compiles on
   # macOS, and nothing else in CI runs there. Build it (universal, same script
   # predev/predist use) and drive its query protocol. The hosted runner is

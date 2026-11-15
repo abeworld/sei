@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 import { mirrorRelease, velopackAssetNames } from './velopackMirror.mjs';
 import { setRollout } from './velopackRollout.mjs';
 import { dirStore, getJson, openStore, parseArgs, s3Store } from './velopackStore.mjs';
@@ -131,8 +133,8 @@ describe('stores', () => {
   });
   it('an s3 dry run never calls the CLI to write', async () => {
     const d = tmp();
-    const fakeAws = path.join(d, 'aws.sh');
-    writeFileSync(fakeAws, `#!/bin/sh\necho "$@" >> ${path.join(d, 'calls')}\necho "An error occurred (404) when calling the HeadObject operation: Not Found" >&2\nexit 1\n`, { mode: 0o755 });
+    const fakeAws = 'synthetic-aws';
+    spawnSync.mockReturnValue({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('An error occurred (404): Not Found') });
     const logs = [];
     const store = s3Store('s3://sei-dl/velopack', { dryRun: true, aws: fakeAws, log: (m) => logs.push(m) });
     expect(await store.get('releases.win.json')).toBeNull();
@@ -140,9 +142,9 @@ describe('stores', () => {
     mkdirSync(path.join(d, 'f'));
     writeFileSync(path.join(d, 'f', 'x'), 'x');
     await store.putFile('x', path.join(d, 'f', 'x'));
-    const calls = readFileSync(path.join(d, 'calls'), 'utf8').trim().split('\n');
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain('s3://sei-dl/velopack/releases.win.json -');
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync.mock.calls[0][0]).toBe(fakeAws);
+    expect(spawnSync.mock.calls[0][1]).toEqual(['s3', 'cp', 's3://sei-dl/velopack/releases.win.json', '-', '--only-show-errors']);
     expect(logs).toHaveLength(2);
   });
   it('parses flags', () => {
