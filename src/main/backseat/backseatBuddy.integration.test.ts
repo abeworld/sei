@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   said: [] as string[],
   modelGate: null as null | {promise:Promise<void>;release:()=>void},
   appendGate: null as null | { promise: Promise<void>; release: () => void },
+  companionGate: null as null | { promise: Promise<void>; release: () => void },
   appended: [] as string[],
   speech: [] as Array<{ text: string; id:string; ambientCapturedAt?: number }>,
   prewarms: 0,
@@ -76,6 +77,7 @@ vi.mock('../chat/chatStore', () => ({
   appendMessage: async (_id: string, m: { role: string; text: string }) => {
     // Only the player's row is held: that is the await the jolt slipped into.
     if (m.role === 'user' && h.appendGate) await h.appendGate.promise;
+    if (m.role === 'companion' && h.companionGate) await h.companionGate.promise;
     h.appended.push(`${m.role}:${m.text}`);
   },
 }));
@@ -117,10 +119,10 @@ function hold(): void {
 describe('integrated Buddy persistence and cancellation', () => {
  beforeEach(() => {
   vi.useFakeTimers({toFake:['Date']}); now+=100000;vi.setSystemTime(now);
-  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.modelGate=null;h.webGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];
+  h.calls=[];h.said=[];h.appended=[];h.speech=[];h.requests=[];h.replies=[];h.contents=[];h.routes=[];h.appendGate=null;h.companionGate=null;h.modelGate=null;h.webGate=null;h.fullRequests=[];h.rawReplies=[];h.webRuns=[];h.timeline=[];h.logs=[];
   initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.timeline.push(`said:${m.text}`);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
- afterEach(async()=>{h.appendGate?.release();await endBackseat(CH);vi.useRealTimers();});
+ afterEach(async()=>{h.appendGate?.release();h.companionGate?.release();await endBackseat(CH);vi.useRealTimers();});
  it('strategy routes once to deeper reasoning but trivia stays normal',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');
   await tick('user','What would be the best quest to do after this?');
@@ -216,6 +218,41 @@ describe('integrated Buddy persistence and cancellation', () => {
   await startBackseat(CH,'window:1:0','Game','voice');await buddySet(CH,{...await buddyGet(CH),strategyModel:'tactical-model'});
   await tick('user','Do you think I can kill him?');
   expect(h.routes[0]).toEqual({reasoning:'deep',model:'tactical-model'});
+ });
+ it('keeps player corrections and blocks adversarial level/death replies before speech',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  h.replies.push("On this frame, you're level 61.");await tick('user',"I'm actually level 28. I'm a Druid.");
+  expect(h.said.join(' ')).toContain('level 28');expect(h.said.join(' ')).not.toContain('level 61');
+  h.replies.push("You're level 33, not 61.");await tick('user','Do you see the opponent?');
+  expect(h.said.at(-1)).toContain('level 28');expect(h.logs.join(' ')).toContain('player-level-conflict');
+  h.replies.push("You've just died.");await tick('user','Can you comment on the fight?');
+  expect(h.said.at(-1)).not.toContain("You've just died");expect(h.logs.join(' ')).toContain('unsupported-death');
+  h.replies.push('Got it.');await tick('user',"I'm playing my Hunter now.");
+  expect(h.requests.at(-1)).toContain('"playerClass":{"value":"Hunter"');expect(h.requests.at(-1)).not.toContain('"playerLevel":{"value":"28"');
+ });
+ it('gives personal-choice turns no web tools and remembers only heard opinions',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');
+  h.replies.push('I’d pick Mage because I enjoy control.');await tick('user','Which class would you play?');
+  expect(h.fullRequests[0].tools).toEqual([]);expect(h.routes[0]).toEqual({});expect(h.requests[0]).toContain('PERSONAL OPINION');
+  await buddyDelivery(CH,h.speech[0].id,'completed');
+  await tick('user','What do you think about Druid?');
+  expect(h.fullRequests[1].tools).toEqual([]);expect(h.routes[1]).toEqual({});
+  expect(h.requests[1]).toContain('YOUR LAST EXPRESSED PREFERENCE');expect(h.requests[1]).toContain('I’d pick Mage');
+ });
+ it('does not turn a complaint into a screen readout or web research',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await tick('user',"You're not talking much, right?");
+  expect(h.requests[0]).toContain('CONVERSATION:');expect(h.requests[0]).toContain('not an agreeable status announcer');expect(h.fullRequests[0].tools).toEqual([]);
+ });
+ it('keeps Standard authoritative for visual and review requests',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');await buddySet(CH,{...await buddyGet(CH),strategyReasoning:'standard',strategyModel:'tactical-model'});
+  await tick('user','What level am I?');await tick('user','Review that fight.');expect(h.routes).toEqual([{},{}]);
+ });
+ it('cannot transfer an opinion through a delayed completion into a different game',async()=>{
+  await startBackseat(CH,'window:1:0','Game','voice');h.replies.push('I’d pick Mage.');await tick('user','Which class would you play?');
+  let release!:()=>void;h.companionGate={promise:new Promise<void>(r=>release=r),release:()=>release()};
+  const ack=buddyDelivery(CH,h.speech[0].id,'completed');await flush();const cfg=await buddyGet(CH);
+  await buddySet(CH,{...cfg,profiles:cfg.profiles.map(p=>({...p,title:'Another game'}))});release();await ack;
+  await tick('user','Which class would you play?');expect(h.requests[1]).not.toContain('YOUR LAST EXPRESSED PREFERENCE');
  });
  it('keeps the montage fallback when a requested detail capture returns no images',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');

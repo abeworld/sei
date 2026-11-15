@@ -12,6 +12,7 @@ import {
 } from "../../shared/buddyPolicy";
 import { readBuddyConfig, writeBuddyConfig } from "./buddyStore";
 import {idleBuddyActivity,buddyActivityBusy,type BuddyActivity} from '../../shared/buddyActivity';
+import {newBuddyConversation,buddyGameScope,type BuddyConversation} from '../../shared/buddyConversation';
 export interface BuddyRuntime {
   config: BuddyConfig;
   policy: BuddyPolicyState;
@@ -27,6 +28,7 @@ export interface BuddyRuntime {
   exposed: Set<string>;
   research: BuddyResearch;
   activity: BuddyActivity;
+  conversation: BuddyConversation;
   deliveryTrace?: (state:BuddyDelivery,part:string,group:string)=>void;
   cancel?: (unsolicitedOnly?:boolean) => void;
 }
@@ -44,6 +46,7 @@ export async function startBuddy(id: string): Promise<BuddyRuntime> {
     exposed: new Set<string>(),
     research: {status:'idle' as const,sources:[]},
     activity: idleBuddyActivity(),
+    conversation: newBuddyConversation(),
   };
   live.set(id, state);
   return state;
@@ -60,6 +63,8 @@ export async function buddySet(id: string, value: unknown) {
   if (s) {
     const old = s.config;
     s.config = config;
+    const before=old.profiles.find(p=>p.id===old.selectedProfileId),after=config.profiles.find(p=>p.id===config.selectedProfileId);
+    if(buddyGameScope(before)!==buddyGameScope(after)||before?.playerContext!==after?.playerContext)s.conversation=newBuddyConversation();
     const profileChanged=old.selectedProfileId!==config.selectedProfileId || JSON.stringify(old.profiles.find(p=>p.id===old.selectedProfileId))!==JSON.stringify(config.profiles.find(p=>p.id===config.selectedProfileId));
     const researchChanged=old.webLookup!==config.webLookup;
     if(profileChanged || researchChanged || old.focus!==config.focus || old.enabled!==config.enabled){

@@ -47,6 +47,7 @@ describe('Buddy visual question routing', () => {
     'Who is your favorite character?',
     'Tell me a joke about my character',
     'How can I improve my sleep?',
+    'Which class would you play?',
   ])('does not request extra native crops for %s', text => expect(buddyNeedsVisualDetail(text)).toBe(false));
 });
 

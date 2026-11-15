@@ -1,5 +1,6 @@
 /** Bounded source-detail policy shared by capture, prompting and tests. */
 import {buddyQuickIntent} from './buddySession';
+import {buddyIntent} from './buddyConversation';
 export const BUDDY_CAPTURE_WIDTH = 3840;
 export const BUDDY_CAPTURE_HEIGHT = 2160;
 export const BUDDY_DETAIL_EDGE = 2560;
@@ -9,6 +10,7 @@ export const BUDDY_DETAIL_MAX_DATA_URL = 8_000_000;
 
 /** Native-crop routing only. Ordinary shared Buddy speech still gets a current overview. */
 export function buddyNeedsVisualDetail(text: string): boolean {
+  if(buddyIntent(text)==='opinion')return false;
   if(buddyQuickIntent(text))return true;
   const question = text.trim().toLowerCase().replace(/[’‘]/g, "'");
   if (/\b(?:do|can|could) you (?:see|watch|spot)\b|\b(?:on|in) (?:my |the )?screen\b/.test(question)) return true;

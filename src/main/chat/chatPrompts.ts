@@ -61,10 +61,11 @@ export interface BuildSystemArgs {
    * (a game surface does not stamp its lines) and the Minecraft
    * connection/launch status block (no game surface passes a launch tool, and
    * "you are NOT in any Minecraft world" is noise when the character is sitting
-   * at a chess board). Draw! and chess pass 'game'; chat, voice and backseat
-   * stay on 'chat'.
+   * at a chess board). Draw! and chess pass 'game'; Buddy uses 'backseat' to
+   * watch a shared window without Minecraft connection status. Other chat,
+   * voice and stock Backseat callers keep their existing surface.
    */
-  surface?: 'chat' | 'game';
+  surface?: 'chat' | 'game' | 'backseat';
   /** Tail of MEMORY.md (shared with the game) — what the companion remembers. */
   memory: string;
   /** Rolling cross-surface conversation summary (bridge.json). */
@@ -319,7 +320,8 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
   // Static per config, so it rides the cached block 0 like the timestamp
   // note; a language auto-switch misses the cache once, the honest price.
   const languageDirective = renderLanguageDirective(args.language ?? 'en');
-  const isGame = args.surface === 'game';
+  const isBackseat=args.surface==='backseat';
+  const isGame = args.surface === 'game'||isBackseat;
   const blocks: SystemBlock[] = [{
     type: 'text',
     text:
@@ -335,7 +337,7 @@ export function buildSystemBlocks(args: BuildSystemArgs): SystemBlock[] {
               'One exception: when the player is saying goodbye or ending the call, never reply with (silence). Say a short goodbye back, and if the conversation is clearly over, hang up with end_call.\n\n')
         : '') +
       (inGroupCall ? `[group call] ${groupCallNote(args.voicePeers as string[])}\n\n` : '') +
-      `${UNIVERSAL_BASELINE}\n\n${isGame ? GAME_SURFACE_BASELINE : CHAT_BASELINE}\n\n` +
+      `${UNIVERSAL_BASELINE}\n\n${isBackseat ? 'You are watching the user’s selected shared window and talking with them. You are not inside their game and cannot join, move, control it or inspect hidden game state. No Minecraft/LAN connection setup is needed for watching a screen. Use only tools actually offered. A screenshot is sampled visual context; ordinary conversation and your own opinions remain ordinary conversation. Speak to the user naturally; requested help should include a useful reason and action rather than a HUD readout.' : isGame ? GAME_SURFACE_BASELINE : CHAT_BASELINE}\n\n` +
       (languageDirective ? `${languageDirective}\n\n` : '') +
       (isGame
         ? ''

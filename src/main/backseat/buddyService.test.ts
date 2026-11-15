@@ -16,9 +16,19 @@ import {
   buddyClearDiagnostics,
   beginBuddyActivity,updateBuddyActivity,queueBuddyAudio,stopBuddyActivity,
 } from "./buddyService";
+import {updateBuddyFacts} from '../../shared/buddyConversation';
 describe("Buddy delivery lifecycle", () => {
   beforeEach(() => {
     endBuddy("buddy");
+  });
+  it('scopes confirmed facts to the current game/player context without resetting for a goal edit',async()=>{
+    const s=await startBuddy('buddy');updateBuddyFacts(s.conversation,"I'm level 28. I'm a Druid.",1);s.conversation.opinion="I'd pick Mage.";
+    const c=s.config;await buddySet('buddy',{...c,profiles:c.profiles.map(p=>({...p,currentGoal:'Finish this zone'}))});
+    expect(s.conversation.facts.playerLevel?.value).toBe('28');
+    await buddySet('buddy',{...s.config,profiles:s.config.profiles.map(p=>({...p,title:'A different game'}))});
+    expect(s.conversation.facts).toEqual({});expect(s.conversation.opinion).toBeUndefined();
+    updateBuddyFacts(s.conversation,"I'm level 12.",2);endBuddy('buddy');
+    expect((await startBuddy('buddy')).conversation.facts).toEqual({});
   });
   it("does not record discarded/partial speech as shared history", async () => {
     const s = await startBuddy("buddy");
