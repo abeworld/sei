@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   startCaptureMock.mockReset();
   stopCaptureMock.mockReset();
-  startCaptureMock.mockResolvedValue({ stream: { id: 'stream' }, noteSpoke: () => {} });
+  startCaptureMock.mockResolvedValue({ stream: { id: 'stream' }, stop: vi.fn(), noteSpoke: () => {} });
   backseatStartMock = vi.fn().mockResolvedValue(undefined);
   backseatEndMock = vi.fn().mockResolvedValue(undefined);
   (globalThis as unknown as { window: unknown }).window = {
@@ -236,9 +236,10 @@ describe('useBackseatStore share() across an account switch', () => {
     expect(startCaptureMock).toHaveBeenCalled();
     useBackseatStore.getState().resetForScope();
     stopCaptureMock.mockClear();
-    captured({ stream: { id: 'late' }, noteSpoke: () => {} });
+    const stop = vi.fn();
+    captured({ stream: { id: 'late' }, stop, noteSpoke: () => {} });
     expect(await sharing).toBe(false);
-    expect(stopCaptureMock).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
     expect(backseatEndMock).toHaveBeenCalledWith('char-a', 'scope_changed');
     expect(useBackseatStore.getState().sharingFor).toBeNull();
     expect(useBackseatStore.getState().stream).toBeNull();
@@ -261,6 +262,58 @@ describe('useBackseatStore share() across an account switch', () => {
     expect(await useBackseatStore.getState().share('char-a', source('win-1'))).toBe(true);
     expect(backseatEndMock).not.toHaveBeenCalled();
     expect(useBackseatStore.getState().sharingFor).toBe('char-a');
+  });
+});
+
+describe('canceling an in-progress share', () => {
+  it('stopping during main startup never begins capture when main resolves', async () => {
+    const { useBackseatStore } = await loadStore();
+    let accept!: () => void;
+    backseatStartMock.mockImplementationOnce(() => new Promise<void>(resolve => { accept = resolve; }));
+    const pending = useBackseatStore.getState().share('char-a', source('win-1'));
+    await useBackseatStore.getState().stopSharing();
+    accept();
+    expect(await pending).toBe(false);
+    expect(startCaptureMock).not.toHaveBeenCalled();
+    expect(backseatEndMock).toHaveBeenCalledWith('char-a', 'user_stop');
+    expect(useBackseatStore.getState()).toMatchObject({ starting: false, sharingFor: null, stream: null });
+  });
+
+  it('stopping during capture startup stops the returned handle without reactivating sharing', async () => {
+    const { useBackseatStore } = await loadStore();
+    let accept!: (handle: unknown) => void;
+    startCaptureMock.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    const pending = useBackseatStore.getState().share('char-a', source('win-1'));
+    for (let i = 0; i < 12 && !accept; i++) await Promise.resolve();
+    const valid = startCaptureMock.mock.calls[0][3].valid;
+    expect(valid()).toBe(true);
+    await useBackseatStore.getState().stopSharing();
+    expect(valid()).toBe(false);
+    const stop = vi.fn();
+    accept({ stream: { id: 'late' }, stop });
+    expect(await pending).toBe(false);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(backseatEndMock).toHaveBeenCalledWith('char-a', 'user_stop');
+    expect(useBackseatStore.getState().sharingFor).toBeNull();
+  });
+
+  it('drains obsolete startup before registering a replacement session', async () => {
+    const { useBackseatStore } = await loadStore();
+    const order: string[] = [];
+    let accept!: () => void;
+    backseatStartMock.mockImplementationOnce(() => new Promise<void>(resolve => { accept = resolve; }));
+    backseatStartMock.mockImplementationOnce(async () => { order.push('new start'); return { sessionId: 'new-session' }; });
+    backseatEndMock.mockImplementationOnce(async () => { order.push('old end'); });
+    const old = useBackseatStore.getState().share('char-a', source('win-1'));
+    await useBackseatStore.getState().stopSharing();
+    const replacement = useBackseatStore.getState().share('char-a', source('win-2'));
+    expect(backseatStartMock).toHaveBeenCalledTimes(1);
+    accept();
+    expect(await old).toBe(false);
+    expect(await replacement).toBe(true);
+    expect(order).toEqual(['old end', 'new start']);
+    expect(startCaptureMock.mock.calls[0][3].sessionId).toBe('new-session');
+    expect(useBackseatStore.getState().sourceName).toBe('window-win-2');
   });
 });
 

@@ -46,6 +46,8 @@ import React from 'react';
 import { useUiStore } from '../../lib/stores/useUiStore';
 import { useVoiceStore } from '../../lib/stores/useVoiceStore';
 import { useBackseatStore } from '../../lib/stores/useBackseatStore';
+import { poeProfile } from '@shared/poe2';
+import { useBuddyStore } from '../../lib/stores/useBuddyStore';
 import { useDataStore } from '../../lib/stores/useDataStore';
 import {
   MicIcon,
@@ -67,6 +69,7 @@ export interface CallControlsProps {
   size?: 'lg' | 'sm';
   /** Runs after endCall() so the host surface can route away. */
   onHangUp?: () => void;
+  hideShare?: boolean;
   /**
    * Backdrop toggle (260730). Omit both and the button is not rendered — only
    * the fullscreen call view has a backdrop to switch to, so the in-game
@@ -84,6 +87,7 @@ export interface CallControlsProps {
 export function CallControls({
   size = 'lg',
   onHangUp,
+  hideShare,
   backdrop,
   onToggleBackdrop,
   onArt,
@@ -104,6 +108,7 @@ export function CallControls({
   // would have to agree on.
   const openModal = useUiStore((s) => s.openModal);
   const participants = useVoiceStore((s) => s.participants);
+  const poeSession = useBackseatStore(s=>s.poeSession);
   const sharingFor = useBackseatStore((s) => s.sharingFor);
   const startingShare = useBackseatStore((s) => s.starting);
   const stopSharing = useBackseatStore((s) => s.stopSharing);
@@ -112,6 +117,7 @@ export function CallControls({
   const watching = useBackseatStore((s) => s.watch !== null);
   const sharing = sharingFor !== null || watching;
   const shareTarget = participants[0];
+  const manualOnly = useBuddyStore((s) => !!shareTarget && !!poeProfile(s.configs[shareTarget]));
 
   // china-compat W9: backseat is an image surface, so a text-only local model
   // disables the share pill with the reason as its tooltip. Only a confident
@@ -128,6 +134,7 @@ export function CallControls({
   const shareMcActive = shareMcKind === 'online' || shareMcKind === 'connecting';
   const shareReason = sharing
     ? null
+    : manualOnly ? 'Open Buddy and select Start PoE 2 for manual inspection'
     : shareVisionBlocked
       ? visionGateReason(t, 'backseat', llmModel)
       : shareMcActive
@@ -149,7 +156,7 @@ export function CallControls({
   const muteLabel = muted ? t('Unmute') : t('Mute');
   const deafenLabel = deafened ? t('Undeafen') : t('Deafen');
   const backdropLabel = backdrop ? t('Show the call view') : t('Show the scene');
-  const shareLabel = sharing ? t('Stop sharing') : (shareReason ?? t('Share screen'));
+  const shareLabel = poeSession ? 'Stop PoE 2 assistant' : sharing ? t('Stop sharing') : (shareReason ?? t('Share screen'));
 
   const row = [styles.controls, small ? styles.controlsSm : '', onArt ? styles.controlsOnArt : '']
     .filter(Boolean)
@@ -208,7 +215,7 @@ export function CallControls({
         </button>
       ) : null}
 
-      <button
+      {!hideShare && <button
         type="button"
         className={sharing ? `${btn} ${styles.pillBtnToggled}` : btn}
         onClick={() => {
@@ -216,11 +223,11 @@ export function CallControls({
             void stopSharing('user_stop');
             return;
           }
-          if (shareVisionBlocked || shareMcActive) return;
+          if (manualOnly || shareVisionBlocked || shareMcActive) return;
           if (shareTarget) openModal({ kind: 'share-screen', characterId: shareTarget });
         }}
         disabled={
-          !sharing && (!shareTarget || startingShare || shareVisionBlocked || shareMcActive)
+          !sharing && (!shareTarget || manualOnly || startingShare || shareVisionBlocked || shareMcActive)
         }
         aria-pressed={sharing}
         aria-label={shareLabel}
@@ -231,7 +238,7 @@ export function CallControls({
         title={shareReason ?? undefined}
       >
         {sharing ? <ScreenShareOffIcon size={iconPx} /> : <ScreenShareIcon size={iconPx} />}
-      </button>
+      </button>}
 
       <button
         type="button"

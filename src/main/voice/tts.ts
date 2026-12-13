@@ -43,6 +43,8 @@ import { stripAudioTags, SUPPORTS_AUDIO_TAGS } from './audioTags';
 import { resolveVoiceId, isPoolVoiceId, ownVoicePickOf, ownVoiceStandInId } from './voiceAssign';
 import { previewCacheKey, readCachedPreview, writeCachedPreview } from './previewCache';
 import { NO_VOICE_ID } from '../../shared/voiceIds';
+import { poeSpeech, windowsVoice, type PoeSpeechContext } from './poeSpeech';
+import { buddyLocalVoice, buddyVoiceStatus, prepareBuddyLine, qwenClip } from './buddyQwen';
 import { resolveElevenLabsRoute, resolveTtsRoute, type ElevenLabsRoute } from './elevenLabsKeyStore';
 import { isOwnVoiceId } from './ownVoices';
 import type { SpeechPackId } from '../speech/packs';
@@ -672,6 +674,7 @@ async function synthesize(
 let lastPrewarmAt = 0;
 const PREWARM_MIN_INTERVAL_MS = 3_000;
 export function prewarmTts(): void {
+  if (buddyLocalVoice()) return;
   const now = Date.now();
   if (now - lastPrewarmAt < PREWARM_MIN_INTERVAL_MS) return;
   lastPrewarmAt = now;
@@ -690,15 +693,53 @@ export function prewarmTts(): void {
   })();
 }
 
-/** Synthesize `text` in `characterId`'s voice; resolves to audio/mpeg bytes. */
-export async function voiceTts(args: {
+type ClipArgs = {
   characterId: string;
   text: string;
   /** Another line of this same reply follows (see ttsContextFor). */
   more?: boolean;
   /** The line of the SAME reply spoken immediately before this one. */
   prev?: string;
-}): Promise<ArrayBuffer> {
+};
+
+async function buddyClip(input: string, context?: PoeSpeechContext): Promise<ArrayBuffer> {
+  const line = prepareBuddyLine(stripAudioTags(input, false));
+  if (!line.text) throw new Error('VOICE_TTS_FAILED: empty text');
+  const ctx = context ?? { cooldown: {until:0, reason:''}, active: () => true, report: () => {} };
+  if (!ctx.active()) throw new Error('VOICE_STALE');
+  let streaming = false;
+  const windows = () => windowsVoice(line.text);
+  if (buddyVoiceStatus().speaker === 'Windows') {
+    const data = await windows();
+    if (!ctx.active()) throw new Error('VOICE_STALE');
+    return data;
+  }
+  return poeSpeech(ctx, active => qwenClip(line, active, {
+    unsolicited: context?.unsolicited,
+    timing: context?.timing,
+    onChunk: context?.onChunk && (chunk => {
+      if (!active()) return;
+      context.onChunk?.(chunk);
+      streaming = true;
+    }),
+  }), windows, true, () => streaming);
+}
+
+/** A new question may retire a PoE line while the worker is still rendering it.
+ * Return an explicit cancellation over IPC so Electron doesn't log an error. */
+export async function poeVoiceTts(args: ClipArgs, ctx?: PoeSpeechContext): Promise<ArrayBuffer | null> {
+  if (!ctx?.active()) return null;
+  try {
+    const audio = await voiceTts(args, ctx);
+    return ctx.active() ? audio : null;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'VOICE_STALE') return null;
+    throw error;
+  }
+}
+
+/** One queued clip, either MPEG or a locally synthesized WAV. */
+export async function voiceTts(args: ClipArgs, poe?:PoeSpeechContext): Promise<ArrayBuffer> {
   const character = await getCharacter(args.characterId);
   if (!character) throw new Error('VOICE_TTS_FAILED: character not found');
   // Explicit "no voice" pick (260720): a silent companion never synthesizes.
@@ -707,6 +748,16 @@ export async function voiceTts(args: {
   if (character.metadata?.voiceId === NO_VOICE_ID) {
     throw new Error('VOICE_DISABLED: this companion has no voice');
   }
+  if (buddyLocalVoice()) return buddyClip(args.text, poe);
+  if(poe&&process.platform==='win32'){
+    const text=stripAudioTags(args.text,false).trim();
+    if(!text)throw new Error('VOICE_TTS_FAILED: empty text');
+    return poeSpeech(poe,()=>configuredClip(args,character),()=>windowsVoice(text));
+  }
+  return configuredClip(args,character);
+}
+
+async function configuredClip(args:ClipArgs,character:Character):Promise<ArrayBuffer>{
   const voiceId = await resolveVoiceId(character);
   // Per-message pin: the text's own script beats the conversation language
   // (see ttsLanguageForText — the fix for English-accented CJK). A
@@ -869,6 +920,12 @@ export async function voiceTtsStream(
   args: { characterId: string; text: string; more?: boolean; prev?: string },
   sink: (event: TtsStreamEvent) => void,
 ): Promise<{ streamId: string }> {
+  if (buddyLocalVoice()) {
+    const chunk = await voiceTts(args);
+    const streamId = `tts-${nextStreamSeq++}`;
+    queueMicrotask(() => { sink({streamId, chunk}); sink({streamId, done: true}); });
+    return {streamId};
+  }
   const character = await getCharacter(args.characterId);
   if (!character) throw new Error('VOICE_TTS_FAILED: character not found');
   // Silent companion (see voiceTts) — reject before any network work.
@@ -1029,6 +1086,11 @@ export async function voicePreviewTts(args: {
   calmness?: number;
   characterId?: string;
 }): Promise<ArrayBuffer> {
+  if (buddyLocalVoice()) {
+    const line = prepareBuddyLine("I'm here. Take the waypoint and let's check your next upgrade.");
+    // Auditions must use the named voice. Never silently preview a substitute.
+    return buddyVoiceStatus().speaker === 'Windows' ? windowsVoice(line.text) : qwenClip(line, () => true);
+  }
   const language = await ttsLanguage();
   const line = PREVIEW_LINES[language] ?? PREVIEW_LINES.en;
   // Local TTS (260915): the pitch slider in Edit companion had NO sample under
@@ -1093,6 +1155,7 @@ export async function voicePreviewTts(args: {
  * click.
  */
 export async function voicePreviewAvailable(): Promise<boolean> {
+  if (buddyLocalVoice()) return ['ready', 'windows'].includes(buddyVoiceStatus().state);
   const route = await resolveElevenLabsRoute();
   if (route.kind === 'direct') return true;
   if (route.kind === 'unconfigured') return false;

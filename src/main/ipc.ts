@@ -1,3 +1,5 @@
+import { setBuddyConfigSink } from './backseat/buddyService';
+import { BuddyConfigSchema } from '../shared/buddyPolicy';
 /**
  * IPC handler registrations. Wires every IpcChannel.<request-response> to
  * its main-process module. Push channels (status / log / lan) are emitted
@@ -8,6 +10,8 @@
  *   - PATTERNS §"Zod validation at every external boundary"
  */
 import { ipcMain, BrowserWindow, app } from 'electron';
+import { buddyLocalVoice, buddyVoiceStatus } from './voice/buddyQwen';
+import { withProfileOperation } from './profile/scopedOperation';
 import { z } from 'zod';
 import {
   IpcChannel,
@@ -57,7 +61,7 @@ import {
 import { extractKnowledgeText, KNOWLEDGE_ENTRY_MAX_BYTES } from './knowledge/extractText';
 import { scanRecovery, repairRecovery, dismissRecovery } from './recovery/recoveryService';
 import { libraryCharacterCount } from './uniqueGeneration';
-import { paths } from './paths';
+import { paths, getActiveScope } from './paths';
 import {
   saveApiKey,
   hasApiKey,
@@ -1187,6 +1191,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   ipcMain.handle(IpcChannel.knowledge.delete, async (_event, idArg: unknown, entryArg: unknown) => {
     await deleteKnowledgeEntry(KnowledgeCharId.parse(idArg), KnowledgeEntryId.parse(entryArg));
   });
+  ipcMain.handle(IpcChannel.knowledge.restoreCompaction, async (_e, raw: unknown) => (await import('./knowledge/knowledgeStore')).restoreKnowledgeCompaction(IdSchema.parse(raw)));
   ipcMain.handle(IpcChannel.knowledge.compact, async (_event, idArg: unknown) => {
     return compactKnowledge(KnowledgeCharId.parse(idArg));
   });
@@ -1272,21 +1277,24 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   const portraitRegenInflight = new Map<string, Promise<PortraitRegenResult>>();
   ipcMain.handle(IpcChannel.chars.portraitRegenerate, (_event, idArg: unknown): Promise<PortraitRegenResult> => {
     const id = z.string().uuid().parse(idArg);
-    const running = portraitRegenInflight.get(id);
+    const key = `${getActiveScope()}:${id}`;
+    const running = portraitRegenInflight.get(key);
     if (running) return running;
     const promise = (async (): Promise<PortraitRegenResult> => {
       try {
-        const { regeneratePortrait } = await import('./uniqueGeneration');
-        return await regeneratePortrait({ characterId: id });
+        return await withProfileOperation(async () => {
+          const { regeneratePortrait } = await import('./uniqueGeneration');
+          return regeneratePortrait({ characterId: id });
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.warn(`[sei] chars:portrait-regenerate unexpected throw: ${message}`);
         return { ok: false, code: 'generation_failed', message };
       } finally {
-        portraitRegenInflight.delete(id);
+        portraitRegenInflight.delete(key);
       }
     })();
-    portraitRegenInflight.set(id, promise);
+    portraitRegenInflight.set(key, promise);
     return promise;
   });
 
@@ -1654,10 +1662,35 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     const backseat = await import('./backseat/backseatService');
     return backseat.getBackseatState(id);
   });
+  setBuddyConfigSink((id, config) => { for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IpcChannel.buddy.config, id, config); });
+  ipcMain.handle(IpcChannel.buddy.poeTracking,async(_event,raw:unknown)=>{
+    const {characterId,sessionId,enable}=z.object({characterId:IdSchema,sessionId:z.string().uuid(),enable:z.boolean()}).parse(raw);
+    return (await import('./backseat/backseatService')).setPoeTracker(characterId,sessionId,enable);
+  });
+  ipcMain.handle(IpcChannel.buddy.get, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyGet(IdSchema.parse(raw)));
+  ipcMain.handle(IpcChannel.buddy.set, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, config: BuddyConfigSchema }).parse(raw);
+    return (await import('./backseat/buddyService')).buddySet(a.characterId, a.config);
+  });
+  ipcMain.handle(IpcChannel.buddy.focus, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, focus: z.boolean() }).parse(raw);
+    return (await import('./backseat/buddyService')).buddyFocus(a.characterId, a.focus);
+  });
+  ipcMain.handle(IpcChannel.buddy.clear, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyClearDiagnostics(IdSchema.parse(raw)));
+  ipcMain.handle(IpcChannel.buddy.diagnostics, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyDiagnostics(IdSchema.parse(raw)));
+  ipcMain.handle(IpcChannel.buddy.feedback, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, verdict: z.enum(['useful', 'annoying', 'wrong']) }).parse(raw);
+    return (await import('./backseat/buddyService')).buddyFeedback(a.characterId, a.verdict);
+  });
+  ipcMain.handle(IpcChannel.buddy.delivery, async (_e, raw: unknown) => {
+    const a = z.object({ characterId: IdSchema, turnId: z.string().max(100), state: z.enum(['started', 'completed', 'interrupted', 'discarded', 'stalled', 'synthesis', 'playback', 'muted']) }).parse(raw);
+    return (await import('./backseat/buddyService')).buddyDelivery(a.characterId, a.turnId, a.state);
+  });
   ipcMain.handle(IpcChannel.backseat.tick, async (_event, tickRaw: unknown) => {
     const tick = z
       .object({
         characterId: IdSchema,
+        sessionId: z.string().max(100).optional(),
         kind: z.enum(['user', 'start', 'jolt', 'idle']),
         grid: z.string().max(8_000_000),
         // 260804: this was MISSING, and zod strips what it does not declare, so
@@ -1666,6 +1699,23 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         // because a null prevGrid is a legal state (the first tick of every
         // session). Anything the service reads off a tick must be declared here.
         gridSmall: z.string().max(4_000_000).optional(),
+        captureUnavailable: z.boolean().optional(),
+        awaitOutcome: z.boolean().optional(),
+        conversationOnly: z.boolean().optional(),
+        fromSpeech: z.boolean().optional(),
+        speechTiming: z.object({micMs:z.number().int().min(0).max(600000),sttMs:z.number().int().min(0).max(600000)}).optional(),
+        detail: z.object({
+          referent: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560),
+            frozen: z.boolean().optional(),
+            sourceWidth: z.number().int().positive().max(3840).optional(), sourceHeight: z.number().int().positive().max(3840).optional(),
+            tiles: z.array(z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560), x: z.number().int().min(0).max(3840), y: z.number().int().min(0).max(3840) })).max(4).optional(),
+          }).optional(),
+          current: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560),
+            frozen: z.boolean().optional(),
+            sourceWidth: z.number().int().positive().max(3840).optional(), sourceHeight: z.number().int().positive().max(3840).optional(),
+            tiles: z.array(z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560), x: z.number().int().min(0).max(3840), y: z.number().int().min(0).max(3840) })).max(4).optional(),
+          }).optional(),
+        }).optional(),
         capturedAt: z.number(),
         frameAges: z.array(z.number()).max(16).default([]),
         text: z.string().max(4000).optional(),
@@ -1686,7 +1736,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // 261023: the opening look waits for its turn and says how it went, so
     // the renderer can take a failed or empty one again (shouldRetryOpening).
     // The renderer sends it from a detached task, never its capture loop.
-    if (tick.kind === 'start') return await backseat.handleTick(tick).catch(() => 'failed' as const);
+    if (tick.kind === 'start' || (tick.kind === 'user' && tick.awaitOutcome)) return await backseat.handleTick(tick).catch(() => 'failed' as const);
     // Fire and forget: the renderer must not block its capture loop on a turn
     // that takes a second or more.
     void backseat.handleTick(tick).catch(() => {});
@@ -1701,9 +1751,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     // running capture (260803, replacing a send to the removed overlay window).
     return await startAudioTap(event.sender);
   });
-  ipcMain.handle(IpcChannel.backseat.audioStop, async () => {
+  ipcMain.handle(IpcChannel.backseat.audioStop, async (_event, leaseIdRaw: unknown) => {
+    const leaseId = z.string().max(100).optional().parse(leaseIdRaw);
     const { stopAudioTap } = await import('./backseat/audioTap');
-    stopAudioTap();
+    stopAudioTap(leaseId);
   });
   // What is on the shared surface right now (260804), read from the window
   // list because only main can see it. Polled by the capture controller, so the
@@ -1830,6 +1881,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // not downloaded). Forwarded to every window so the call UI can show a
   // system notice naming the better-fitting download. Wired lazily like the
   // speech pack push below.
+  ipcMain.handle(IpcChannel.voice.buddyVoice, (_event, raw: unknown) => {
+    if (!buddyLocalVoice()) throw new Error('Local Buddy voice is disabled');
+    return buddyVoiceStatus(z.enum(['Aiden','Ryan','Windows']).optional().parse(raw));
+  });
   let ttsNoticeWired = false;
   const wireTtsNotice = async (): Promise<void> => {
     if (ttsNoticeWired) return;
@@ -1841,17 +1896,34 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       }
     });
   };
-  ipcMain.handle(IpcChannel.voice.tts, async (_event, argsRaw: unknown): Promise<ArrayBuffer> => {
+  ipcMain.handle(IpcChannel.voice.tts, async (event, argsRaw: unknown): Promise<ArrayBuffer | null> => {
     const args = z
       .object({
         characterId: IdSchema,
         text: z.string().min(1).max(4000),
+        poePart: z.string().uuid().optional(),
+        poeStream: z.boolean().optional(),
         more: z.boolean().optional(),
         prev: z.string().max(4000).optional(),
       })
       .parse(argsRaw);
     await wireTtsNotice();
-    const { voiceTts } = await import('./voice/tts');
+    const { voiceTts, poeVoiceTts } = await import('./voice/tts');
+    if(args.poePart){
+      const {poeSpeechContext}=await import('./backseat/backseatService');
+      const ctx=poeSpeechContext(args.characterId,args.poePart);
+      if (!ctx) return null;
+      return poeVoiceTts(args,{...ctx,
+        onChunk:args.poeStream && buddyLocalVoice() ? chunk=>{
+          if(ctx.active()&&!event.sender.isDestroyed())
+            event.sender.send(IpcChannel.voice.ttsChunk,{streamId:'poe-'+args.poePart,chunk});
+        }:undefined,
+        report(state,reason){
+        ctx.report(state,reason);
+        if(state!=='failed'&&ctx.active()&&!event.sender.isDestroyed())
+          event.sender.send(IpcChannel.voice.ttsNotice,{kind:'poe-voice',characterId:args.characterId,state,reason});
+      }});
+    }
     return await voiceTts(args);
   });
 
@@ -2328,14 +2400,16 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // ── Live2D avatar store + overlay window controls (260804) ─────────────
 
   ipcMain.handle(IpcChannel.avatar.import, async (_event, idArg: unknown, zipArg: unknown) => {
-    const id = IdSchema.parse(idArg);
-    if (!(zipArg instanceof ArrayBuffer) && !ArrayBuffer.isView(zipArg)) {
-      throw new Error('avatar import expects zip bytes');
-    }
-    const bytes = zipArg instanceof ArrayBuffer ? Buffer.from(zipArg) : Buffer.from(zipArg.buffer, zipArg.byteOffset, zipArg.byteLength);
-    const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
-    if (bytes.byteLength > AVATAR_ZIP_MAX_BYTES) throw new Error('avatar zip too large');
-    return importAvatarZip(id, bytes);
+    return withProfileOperation(async () => {
+      const id = IdSchema.parse(idArg);
+      if (!(zipArg instanceof ArrayBuffer) && !ArrayBuffer.isView(zipArg)) {
+        throw new Error('avatar import expects zip bytes');
+      }
+      const bytes = zipArg instanceof ArrayBuffer ? Buffer.from(zipArg) : Buffer.from(zipArg.buffer, zipArg.byteOffset, zipArg.byteLength);
+      const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
+      if (bytes.byteLength > AVATAR_ZIP_MAX_BYTES) throw new Error('avatar zip too large');
+      return importAvatarZip(id, bytes);
+    });
   });
 
   // Cloud avatar download (260819): main resolves the URL from the character
@@ -2343,18 +2417,19 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // this handler can never be pointed at an arbitrary URL. The fetched zip
   // rides the exact same import/normalization pipeline as a local upload.
   ipcMain.handle(IpcChannel.avatar.download, async (_event, idArg: unknown) => {
-    const id = IdSchema.parse(idArg);
-    const { getCharacter } = await import('./characterStore');
-    const { cloudAvatarOf } = await import('../shared/characterSchema');
-    const character = await getCharacter(id);
-    const ref = character ? cloudAvatarOf(character) : null;
-    if (!ref) throw new Error('character has no cloud avatar');
-    const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
-    const res = await fetch(ref.url);
-    if (!res.ok) throw new Error(`avatar download failed: ${res.status}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.byteLength > AVATAR_ZIP_MAX_BYTES) throw new Error('avatar zip too large');
-    return importAvatarZip(id, bytes);
+    return withProfileOperation(async ({ signal, assertCurrent }) => {
+      const id = IdSchema.parse(idArg);
+      const { getCharacter } = await import('./characterStore');
+      const { cloudAvatarOf } = await import('../shared/characterSchema');
+      const character = await getCharacter(id);
+      const ref = character ? cloudAvatarOf(character) : null;
+      if (!ref) throw new Error('character has no cloud avatar');
+      const { importAvatarZip, AVATAR_ZIP_MAX_BYTES } = await import('./avatar/avatarStore');
+      const { downloadAvatarZip } = await import('./avatar/avatarDownload');
+      const bytes = await downloadAvatarZip(ref.url, AVATAR_ZIP_MAX_BYTES, signal);
+      assertCurrent();
+      return importAvatarZip(id, bytes);
+    });
   });
 
   ipcMain.handle(IpcChannel.avatar.get, async (_event, idArg: unknown) => {
@@ -2553,6 +2628,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // in main) when the voice has one, else the picker sample line synthesized
   // through the key. Both paths re-check the id against the listed library.
   ipcMain.handle(IpcChannel.voice.ownPreview, async (_event, argsRaw: unknown): Promise<ArrayBuffer> => {
+    if (buddyLocalVoice()) return (await import('./voice/tts')).voicePreviewTts({});
     const args = z.object({ voiceId: z.string().min(1).max(64) }).parse(argsRaw);
     const { ownVoicePreviewBytes } = await import('./voice/ownVoices');
     const bytes = await ownVoicePreviewBytes(args.voiceId);
@@ -3270,28 +3346,32 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // synchronously (before any await) so near-simultaneous calls can't race
   // past the check.
   let genInflight: {
+    scope: string;
     promise: Promise<GenerateUniqueResult>;
     requestIdRef: { current: string };
   } | null = null;
   ipcMain.handle(IpcChannel.gen.start, (_event, argsRaw: unknown): Promise<GenerateUniqueResult> => {
     const args = GenerateUniqueSchema.parse(argsRaw);
-    if (genInflight) {
+    const scope = getActiveScope();
+    if (genInflight && genInflight.scope === scope) {
       genInflight.requestIdRef.current = args.requestId;
       return genInflight.promise;
     }
     const requestIdRef = { current: args.requestId };
     const promise = (async (): Promise<GenerateUniqueResult> => {
       try {
-        const { generateUnique } = await import('./uniqueGeneration');
-        return await generateUnique(args, {
-          emit: (stage, status, message) => {
-            // Stage errors are non-fatal for portrait/skin and the renderer
-            // only shows a summary line — log the detail here or it's lost.
-            if (status === 'error') {
-              console.warn(`[sei] gen:${stage} error: ${message ?? 'unknown'}`);
-            }
-            deps.sendGenProgress({ requestId: requestIdRef.current, stage, status, message });
-          },
+        return await withProfileOperation(async () => {
+          const { generateUnique } = await import('./uniqueGeneration');
+          return await generateUnique(args, {
+            emit: (stage, status, message) => {
+              // Stage errors are non-fatal for portrait/skin and the renderer
+              // only shows a summary line — log the detail here or it's lost.
+              if (status === 'error') {
+                console.warn(`[sei] gen:${stage} error: ${message ?? 'unknown'}`);
+              }
+              deps.sendGenProgress({ requestId: requestIdRef.current, stage, status, message });
+            },
+          });
         });
       } catch (err) {
         // Backstop: generateUnique is written to never throw for expected
@@ -3301,10 +3381,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         console.warn(`[sei] gen:start unexpected throw: ${message}`);
         return { ok: false, code: 'generation_failed', message };
       } finally {
-        genInflight = null;
+        if (genInflight?.requestIdRef === requestIdRef) genInflight = null;
       }
     })();
-    genInflight = { promise, requestIdRef };
+    genInflight = { scope, promise, requestIdRef };
     return promise;
   });
 

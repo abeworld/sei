@@ -20,7 +20,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { atomicWrite } from '../storage/atomicWrite.js'
-import { withFileLock } from '../storage/fileLock.js'
+import { withMemoryFileLock as withFileLock } from '../storage/fileLock.js'
 // Compaction instruction lives in the single editable prompt document.
 import { COMPACTION_SYSTEM } from '../promptLibrary.js'
 import { fillPersonaPlaceholders } from '../personaPlaceholders.js'

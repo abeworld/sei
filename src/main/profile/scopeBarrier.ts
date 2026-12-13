@@ -39,6 +39,13 @@ let teardownDepth = 0;
 let switchPending = 0;
 let scopeGeneration = 0;
 const turnScope = new AsyncLocalStorage<number>();
+const switchListeners = new Set<() => void>();
+
+/** Cancel detached account work as soon as a switch is requested. */
+export function onScopeSwitchStarted(listener: () => void): () => void {
+  switchListeners.add(listener);
+  return () => switchListeners.delete(listener);
+}
 
 /** Upper bound on ending the outgoing account's sessions. */
 export const ACCOUNT_TEARDOWN_CEILING_MS = 10_000;
@@ -133,6 +140,7 @@ export function isAccountTeardownActive(): boolean {
  */
 export function beginScopeSwitch(): () => void {
   switchPending++;
+  for (const listener of switchListeners) listener();
   let released = false;
   return () => {
     if (released) return;
@@ -193,4 +201,5 @@ export function _resetScopeBarrierForTests(): void {
   teardownDepth = 0;
   switchPending = 0;
   scopeGeneration = 0;
+  switchListeners.clear();
 }

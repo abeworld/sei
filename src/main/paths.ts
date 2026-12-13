@@ -30,6 +30,7 @@
  */
 import { app } from 'electron';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 let userDataOverride: string | null = null;
 
@@ -48,6 +49,13 @@ export const SCOPE_LOCAL = 'local';
 const SCOPE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let activeScopeId: string = SCOPE_LOCAL;
+const operationScope = new AsyncLocalStorage<string>();
+
+/** Keep every path used by an asynchronous operation in its initiating profile. */
+export function withProfileScope<T>(scopeId: string, fn: () => T): T {
+  profileRootFor(scopeId); // validate before establishing the context
+  return operationScope.run(scopeId.toLowerCase(), fn);
+}
 
 /**
  * Set the active profile scope. Accepts a Supabase auth user UUID or the
@@ -74,7 +82,7 @@ export function getActiveScope(): string {
 
 /** Absolute path to the active profile's data root. */
 function profileRootDir(): string {
-  return path.join(userDataRoot(), 'profiles', activeScopeId);
+  return profileRootFor(operationScope.getStore() ?? activeScopeId);
 }
 
 /** Absolute path to a specific profile's data root (scope-independent). */

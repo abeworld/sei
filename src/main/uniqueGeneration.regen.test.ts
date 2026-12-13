@@ -27,7 +27,8 @@ vi.mock('./cloud/syncQueue', () => ({
   processNext: vi.fn(async () => {}),
 }));
 
-import { _setUserDataOverride, paths } from './paths';
+import { _setUserDataOverride, paths, setActiveScope } from './paths';
+import { beginScopeSwitch, _resetScopeBarrierForTests } from './profile/scopeBarrier';
 import { saveCharacter } from './characterStore';
 import { getPortraitVersions } from './portraitStore';
 import { listPortraitVersionFilesOnDisk } from './portraitFiles';
@@ -112,10 +113,14 @@ const SHEET = {
 
 let tmp: string;
 beforeEach(async () => {
+  _resetScopeBarrierForTests();
+  setActiveScope('local');
   tmp = await mkdtemp(path.join(tmpdir(), 'sei-regen-'));
   _setUserDataOverride(tmp);
 });
 afterEach(async () => {
+  _resetScopeBarrierForTests();
+  setActiveScope('local');
   _setUserDataOverride(null);
   await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
@@ -157,6 +162,29 @@ describe('buildRegenPortraitPrompt', () => {
 });
 
 describe('regeneratePortrait', () => {
+  it('cancels generation on account change without saving the outgoing image into either profile', async () => {
+    const otherAccount = '22222222-2222-4222-8222-222222222222';
+    await saveCharacter(makeChar());
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    let generationSignal!: AbortSignal;
+    const generate = vi.fn(async (_prompt: string, _style: string, _jwt: string, signal?: AbortSignal) => {
+      generationSignal = signal!;
+      entered();
+      return new Promise<Buffer>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+    });
+    const work = regeneratePortrait({ characterId: UUID_A, jwt: 'synthetic', generate });
+    await started;
+    const release = beginScopeSwitch();
+    setActiveScope(otherAccount);
+    expect(await work).toMatchObject({ ok: false, code: 'generation_failed' });
+    expect(generationSignal.aborted).toBe(true);
+    expect(await listPortraitVersionFilesOnDisk(UUID_A)).toEqual([]);
+    release();
+    setActiveScope('local');
+    expect((await getPortraitVersions(UUID_A)).regenCount).toBe(0);
+  });
+
   it('returns not_found for an unknown character without generating', async () => {
     const generate = vi.fn(async () => png(1));
     const r = await regeneratePortrait({ characterId: UUID_A, jwt: 'jwt', generate });

@@ -12,6 +12,14 @@
  */
 
 const activeCalls = new Set<string>();
+const callListeners = new Set<() => void>();
+export function onCallsChanged(listener: () => void): () => void {
+  callListeners.add(listener);
+  return () => { callListeners.delete(listener); };
+}
+function notifyCallsChanged(): void {
+  for (const listener of callListeners) listener();
+}
 /** When each character's call last ended (ms epoch), kept briefly so a reply the
  * in-game bot generated DURING the call but emitted a beat after hang-up is still
  * treated as a call line — see wasCallRecentlyActive / onBotChat in index.ts. */
@@ -59,6 +67,7 @@ export function setCallActive(characterId: string, active: boolean): void {
     endedCalls.set(characterId, Date.now());
     liveSince.delete(characterId);
   }
+  notifyCallsChanged();
 }
 
 /**
@@ -107,6 +116,7 @@ export function closeAllCallsFromMain(): Array<{ characterId: string; connectedM
   activeCalls.clear();
   liveSince.clear();
   unreported.clear();
+  notifyCallsChanged();
   return closed;
 }
 
@@ -228,4 +238,5 @@ export function clearAllCalls(): void {
   // must not swallow a later call (closedByMain) or post one (unreported).
   closedByMain.clear();
   unreported.clear();
+  notifyCallsChanged();
 }

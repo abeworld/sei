@@ -55,6 +55,8 @@ import { CallOverlayPusher } from './components/CallOverlayPusher';
 import { CrossLaunchConfirmModal } from './components/CrossLaunchConfirmModal';
 import { ShareScreenModal } from './components/backseat/ShareScreenModal';
 import { BackseatGameModal } from './components/backseat/BackseatGameModal';
+import { BuddyHome } from './screens/BuddyHome';
+import { BuddyShortcutController } from './components/backseat/BuddyShortcutController';
 import { GamesPickerModal } from './components/GamesPickerModal';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { CreditsScreen } from './screens/CreditsScreen';
@@ -122,6 +124,7 @@ import { usePermissionResume } from './lib/permissions/usePermissionResume';
 export function App(): React.ReactElement {
   const t = useT();
   const view = useUiStore((s) => s.view);
+  const [library, setLibrary] = useState(false);
   // 260929: after "Restart Sei and continue" (a permission grant macOS would
   // only hand to a fresh process), reopen the share picker or the call.
   usePermissionResume();
@@ -1094,7 +1097,10 @@ export function App(): React.ReactElement {
   // sign-in / skin setup). MacosWindow needs the same signal so its top-bar
   // hairline can span the full width (including under the macOS traffic lights)
   // when there's no rail to read as continuous chrome on the left.
+  const gameHome = sei.buddyLauncher && !tutorialActive && view.kind === 'home' && !library;
+  const gameCall = view.kind === 'voice-call' && !!view.buddyProfileId;
   const railHidden =
+    gameHome || gameCall ||
     view.kind === 'onboarding' ||
     view.kind === 'auth-choice' ||
     view.kind === 'skin-setup' ||
@@ -1245,7 +1251,12 @@ export function App(): React.ReactElement {
                   />
                 )}
                 {view.kind === 'skin-setup' && <SkinSetupScreen />}
-                {view.kind === 'home' && <CharactersScreen />}
+                {view.kind === 'home' && (!sei.buddyLauncher || tutorialActive ? <CharactersScreen /> : gameHome
+                  ? <BuddyHome onLibrary={() => setLibrary(true)} />
+                  : <div style={{height:'100%', display:'flex', flexDirection:'column'}}>
+                      <button className="buddy-return" onClick={() => setLibrary(false)}>Back to games</button>
+                      <div style={{flex:1,minHeight:0}}><CharactersScreen /></div>
+                    </div>)}
                 {view.kind === 'awaken' && <AwakenScreen />}
                 {view.kind === 'add-character' && (
                   <AddCharacterScreen importFirst={view.importFirst === true} />
@@ -1253,7 +1264,7 @@ export function App(): React.ReactElement {
                 {view.kind === 'character' && <CharacterPage id={view.id} />}
                 {view.kind === 'chat' && <ChatScreen characterId={view.characterId} />}
                 {view.kind === 'voice-call' && (
-                  <VoiceCallScreen characterId={view.characterId} />
+                  <VoiceCallScreen characterId={view.characterId} buddyProfileId={view.buddyProfileId} />
                 )}
                 {view.kind === 'draw' && <DrawScreen characterId={view.characterId} />}
                 {view.kind === 'settings' && <SettingsScreen />}
@@ -1293,12 +1304,13 @@ export function App(): React.ReactElement {
       {/* Task 4 — drives the always-on-top call overlay window (renders nothing;
           pushes call state to main, which owns the overlay window). */}
       <CallOverlayPusher />
+      <BuddyShortcutController />
       {/* Startup popup (261027, replaced the notices inbox). Self-mounting:
           renders nothing until main reports an unshown popup, then waits for a
           calm screen and shows only once the page has really loaded. Mounted
           before every dialog (261029): same z tier, so a dialog opened over it
           comes later in the DOM and lands on top. */}
-      <StartupPopup isCalm={popupCalm} />
+      {!gameHome && !gameCall && <StartupPopup isCalm={popupCalm} />}
       {modal?.kind === 'mc-setup' ? (
         <McSetupModal tab={modal.tab} searching={modal.searching} />
       ) : null}

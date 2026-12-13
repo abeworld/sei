@@ -60,9 +60,8 @@ export function createGeminiProvider(opts: {
     }
     const timeoutMs = p.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = requestDeadline(controller, timeoutMs);
-    let resp: Response;
     try {
-      resp = await fetchImpl(
+      const resp = await fetchImpl(
         `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
         {
           method: 'POST',
@@ -71,40 +70,40 @@ export function createGeminiProvider(opts: {
           signal: controller.signal,
         },
       );
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        throw new Error(`gemini API ${resp.status}: ${text.slice(0, 500)}`);
+      }
+      const data = (await resp.json()) as {
+        candidates?: Array<{ finishReason?: string | null }>;
+        usageMetadata?: unknown;
+      };
+      let { text, toolUses } = geminiPartsToResult(data);
+      if (p.toolChoice && toolUses.length === 0 && text) {
+        const input = parseToolJsonFallback(text);
+        if (input) {
+          toolUses = [{ id: `toolu_fallback_${Date.now()}`, name: p.toolChoice.name, input }];
+          text = '';
+        }
+      }
+      const trimmed = text.trim();
+      if (p.onTextDelta && trimmed) await p.onTextDelta(trimmed);
+      return {
+        content: synthesizeContent(trimmed, toolUses),
+        toolUses,
+        text: trimmed,
+        usage: normalizeGeminiUsage(data?.usageMetadata),
+        stopReason:
+          toolUses.length > 0
+            ? 'tool_use'
+            : normalizeGeminiStopReason(data?.candidates?.[0]?.finishReason),
+      };
     } catch (err) {
       throw timeoutOr(err, deadline, p.signal, 'gemini', timeoutMs);
     } finally {
       deadline.clear();
       if (p.signal) p.signal.removeEventListener('abort', onParentAbort);
     }
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => '');
-      throw new Error(`gemini API ${resp.status}: ${text.slice(0, 500)}`);
-    }
-    const data = (await resp.json()) as {
-      candidates?: Array<{ finishReason?: string | null }>;
-      usageMetadata?: unknown;
-    };
-    let { text, toolUses } = geminiPartsToResult(data);
-    if (p.toolChoice && toolUses.length === 0 && text) {
-      const input = parseToolJsonFallback(text);
-      if (input) {
-        toolUses = [{ id: `toolu_fallback_${Date.now()}`, name: p.toolChoice.name, input }];
-        text = '';
-      }
-    }
-    const trimmed = text.trim();
-    if (p.onTextDelta && trimmed) await p.onTextDelta(trimmed);
-    return {
-      content: synthesizeContent(trimmed, toolUses),
-      toolUses,
-      text: trimmed,
-      usage: normalizeGeminiUsage(data?.usageMetadata),
-      stopReason:
-        toolUses.length > 0
-          ? 'tool_use'
-          : normalizeGeminiStopReason(data?.candidates?.[0]?.finishReason),
-    };
   }
 
   return {

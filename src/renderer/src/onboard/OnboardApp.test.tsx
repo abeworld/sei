@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const src = readFileSync(resolve(__dirname, 'OnboardApp.tsx'), 'utf-8');
+const src = readFileSync(resolve(__dirname, 'OnboardApp.tsx'), 'utf-8').replace(/\r\n/g, '\n');
 
 describe('OnboardApp W6: cloud path untouched', () => {
   it('runCloudSetup keeps its exact save/prefs/generate arc', () => {

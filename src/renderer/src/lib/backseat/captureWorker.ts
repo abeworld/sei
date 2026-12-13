@@ -40,6 +40,8 @@
  * than six copies of itself. See composite() and GRID_DUPLICATE_DELTA.
  */
 
+import { buddyDetailPlan, BUDDY_DETAIL_MAX_DATA_URL } from '../../../../shared/buddyVisual';
+import type { BackseatDetailTile } from '../../../../shared/backseatIpc';
 import {
   BUFFER_MS,
   CELL_W,
@@ -126,6 +128,8 @@ let currentGain = -100;
  *  the offline sim can run exactly this code over recorded footage. */
 const jolt = createJoltState();
 
+let detailRequest: { requestId: string; includeTiles: boolean } | null = null;
+let detailEncoding = false;
 let running = false;
 /** Frames seen vs samples encoded, surfaced for diagnostics. */
 let framesSeen = 0;
@@ -237,6 +241,36 @@ async function onFrame(frame: VideoFrame): Promise<void> {
   const srcW = frame.displayWidth;
   const srcH = frame.displayHeight;
   try {
+    if (detailRequest && !detailEncoding) {
+      const { requestId, includeTiles } = detailRequest;
+      detailRequest = null;
+      detailEncoding = true;
+      const plan = buddyDetailPlan(srcW, srcH, includeTiles);
+      // Copy every requested region synchronously while the native frame is alive.
+      // Only this request owns these canvases; no full-resolution ring is retained.
+      const canvases = [{ x: 0, y: 0, width: plan.width, height: plan.height }, ...plan.tiles].map((rect, index) => {
+        const canvas = new OffscreenCanvas(rect.width, rect.height);
+        const ctx = canvas.getContext('2d', { alpha: false })!;
+        if (index === 0) ctx.drawImage(frame, 0, 0, rect.width, rect.height);
+        else ctx.drawImage(frame, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+        return canvas;
+      });
+      void Promise.all(canvases.map(async canvas => {
+        try {
+          const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.97 });
+          const dataUrl = `data:image/jpeg;base64,${await b64(blob)}`;
+          if (dataUrl.length > BUDDY_DETAIL_MAX_DATA_URL) throw new Error('Detail image exceeds payload limit');
+          return dataUrl;
+        } finally {
+          canvas.width = 1; canvas.height = 1;
+        }
+      })).then(images => {
+        if (images.reduce((bytes, dataUrl) => bytes + dataUrl.length, 0) > BUDDY_DETAIL_MAX_DATA_URL) throw new Error('Combined detail exceeds payload limit');
+        const tiles: BackseatDetailTile[] = plan.tiles.map((rect, index) => ({ ...rect, dataUrl: images[index + 1], capturedAt: now }));
+        if (running) self.postMessage({ type: 'detail', requestId, detail: { dataUrl: images[0], capturedAt: now, width: plan.width, height: plan.height, sourceWidth: srcW, sourceHeight: srcH, ...(tiles.length ? { tiles } : {}) } });
+      }).catch(() => { if (running) self.postMessage({ type: 'detail', requestId, detail: null }); })
+        .finally(() => { detailEncoding = false; });
+    }
     drawFitted(cellCtx!, frame, srcW, srcH, 0, 0, CELL_W, CELL_H);
     thumbCtx!.drawImage(frame, 0, 0, THUMB_W, THUMB_H);
   } finally {
@@ -460,6 +494,7 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
     | { type: 'start'; readable: ReadableStream<VideoFrame> }
     | { type: 'gain'; db: number }
     | { type: 'composite'; requestId: string }
+    | { type: 'detail'; requestId: string; includeTiles?: boolean }
     | { type: 'stop' };
 
   if (msg.type === 'start') {
@@ -471,6 +506,7 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
     currentGain = msg.db;
     return;
   }
+  if (msg.type === 'detail') { detailRequest = { requestId: msg.requestId, includeTiles: msg.includeTiles === true }; return; }
   if (msg.type === 'composite') {
     let out: Awaited<ReturnType<typeof composite>> = null;
     try {
@@ -483,6 +519,7 @@ self.onmessage = async (e: MessageEvent): Promise<void> => {
   }
   if (msg.type === 'stop') {
     running = false;
+    detailRequest = null;
     encodeCanvas = null;
     encodeCtx = null;
     smallCanvas = null;

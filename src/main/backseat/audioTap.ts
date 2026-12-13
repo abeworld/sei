@@ -19,6 +19,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { IpcChannel } from '../../shared/ipc';
 import { TAP_SAMPLE_RATE, TAP_CHANNELS } from '../../shared/backseatIpc';
 
@@ -34,6 +35,7 @@ const BATCH_BYTES = Math.floor((TAP_SAMPLE_RATE * TAP_CHANNELS * 4) / 20);
 const FRAME_BYTES = TAP_CHANNELS * 4;
 
 let proc: ChildProcessWithoutNullStreams | null = null;
+let activeLeaseId: string | null = null;
 
 function helperPath(): string {
   return app.isPackaged
@@ -48,9 +50,11 @@ function helperPath(): string {
  */
 export async function startAudioTap(
   sender: Electron.WebContents,
-): Promise<{ sampleRate: number; channels: number } | null> {
+): Promise<{ sampleRate: number; channels: number; leaseId: string } | null> {
   if (process.platform !== 'darwin') return null;
   stopAudioTap();
+  const leaseId = randomUUID();
+  activeLeaseId = leaseId;
 
   const bin = helperPath();
   try {
@@ -58,8 +62,11 @@ export async function startAudioTap(
   } catch {
     // Dev machine without `npm run build:audiotap`, or a broken package.
     console.warn('[sei] backseat: audio tap binary missing, running without system audio');
+    if (activeLeaseId === leaseId) activeLeaseId = null;
     return null;
   }
+  // Stop/replacement can happen while filesystem preflight is pending.
+  if (activeLeaseId !== leaseId) return null;
 
   // Exclude Sei's own audio so the companion's TTS voice cannot loop back into
   // its own transcript. The dev id covers `npm run dev`, where Electron runs
@@ -71,6 +78,7 @@ export async function startAudioTap(
     try {
       p = spawn(bin, excludes, { stdio: ['pipe', 'pipe', 'pipe'] });
     } catch {
+      if (activeLeaseId === leaseId) activeLeaseId = null;
       resolve(null);
       return;
     }
@@ -79,7 +87,7 @@ export async function startAudioTap(
     const readyTimer = setTimeout(() => {
       if (!ready) {
         // No audio ever flowed. Kill it and let the session run video-only.
-        stopAudioTap();
+        stopAudioTap(leaseId);
         resolve(null);
       }
     }, READY_TIMEOUT_MS);
@@ -90,7 +98,7 @@ export async function startAudioTap(
       if (!ready && line.includes('"ready"')) {
         ready = true;
         clearTimeout(readyTimer);
-        resolve({ sampleRate: TAP_SAMPLE_RATE, channels: TAP_CHANNELS });
+        resolve(activeLeaseId === leaseId && proc === p ? { sampleRate: TAP_SAMPLE_RATE, channels: TAP_CHANNELS, leaseId } : null);
       }
       if (line.includes('"error"')) {
         console.warn(`[sei] backseat audio tap: ${line.trim()}`);
@@ -119,21 +127,21 @@ export async function startAudioTap(
         // 260803: back to whichever renderer ASKED for the tap, rather than to
         // a named overlay window that no longer exists. The requester is by
         // definition the one running capture.
-        if (!sender.isDestroyed()) {
+        if (activeLeaseId === leaseId && proc === p && !sender.isDestroyed()) {
           sender.send(IpcChannel.backseat.pcm, new Uint8Array(batch).buffer);
         }
       }
     });
 
     p.on('exit', () => {
-      if (proc === p) proc = null;
+      if (proc === p) { proc = null; activeLeaseId = null; }
       if (!ready) {
         clearTimeout(readyTimer);
         resolve(null);
       }
     });
     p.on('error', () => {
-      if (proc === p) proc = null;
+      if (proc === p) { proc = null; activeLeaseId = null; }
       if (!ready) {
         clearTimeout(readyTimer);
         resolve(null);
@@ -142,9 +150,12 @@ export async function startAudioTap(
   });
 }
 
-export function stopAudioTap(): void {
+/** Omitting the lease is reserved for host teardown and starting a replacement. */
+export function stopAudioTap(leaseId?: string): void {
+  if (leaseId && activeLeaseId !== leaseId) return;
   const p = proc;
   proc = null;
+  activeLeaseId = null;
   if (!p) return;
   try {
     // Closing stdin is the documented shutdown (the helper's orphan guard);

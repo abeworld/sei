@@ -21,6 +21,7 @@ class FakeAudio {
   volume = 1;
   muted = false;
   paused = true;
+  currentTime = 0;
   preservesPitch = true;
   playbackRate = 1;
   listeners = new Map<string, Array<() => void>>();
@@ -70,6 +71,62 @@ function playingQueue() {
   expect(el.paused).toBe(false);
   return { q, el, onSpeak };
 }
+
+describe('Buddy speech recovery', () => {
+  it('starts on the first MPG packet and keeps a queued Windows WAV on the whole clip path',()=>{
+    const mse=vi.fn();
+    vi.stubGlobal('MediaSource',class {
+      static isTypeSupported(){return true;}
+      constructor(){mse();}
+      addEventListener(){}
+    });
+    const q=createAudioQueue(vi.fn());
+    const gpu=q.enqueueStream('buddy','here',1,{blob:true});
+    const win=q.enqueueStream('buddy','next',1,{blob:true});
+    expect(mse).not.toHaveBeenCalled();
+    gpu.push(new ArrayBuffer(32),true);
+    const el=FakeAudio.instances.at(-1)!;
+    expect(el.paused).toBe(false);
+    gpu.push(new ArrayBuffer(32),true);
+    gpu.end();
+    win.push(new Uint8Array([82,73,70,70]).buffer);
+    win.end();
+    el.dispatch('ended');
+    expect(FakeAudio.instances.at(-1)).not.toBe(el);
+    expect(mse).toHaveBeenCalledTimes(1);
+    q.stop();
+  });
+  it('skips a stalled synthesis slot and ignores its late bytes', () => {
+    const q=createAudioQueue(vi.fn()), onFailure=vi.fn(), onDone=vi.fn();
+    const lost=q.enqueueStream('sei','lost',1,{blob:true,onFailure,onDone});
+    q.enqueue(new ArrayBuffer(8),'sei','next');
+    vi.advanceTimersByTime(20_000);
+    expect(onFailure).toHaveBeenCalledWith('stalled');
+    expect(onDone).toHaveBeenCalledWith(false);
+    const next=FakeAudio.instances.at(-1)!;
+    expect(next.paused).toBe(false);
+    lost.push(new ArrayBuffer(8));lost.end();
+    expect(FakeAudio.instances.at(-1)).toBe(next);
+    next.dispatch('ended');
+    expect(q.speaking()).toBe(false);
+  });
+  it('spares paused and advancing speech but recovers from a frozen player', () => {
+    vi.stubGlobal('window',globalThis);
+    const q=createAudioQueue(vi.fn()), onFailure=vi.fn(), onDone=vi.fn();
+    const clip=q.enqueueStream('sei','speech',1,{blob:true,onFailure,onDone});
+    clip.push(new ArrayBuffer(8));clip.end();
+    const el=FakeAudio.instances.at(-1)!;
+    q.duck(true);vi.advanceTimersByTime(40_000);q.duck(false);
+    el.currentTime=12;vi.advanceTimersByTime(20_000);
+    expect(onFailure).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(20_000);
+    expect(el.paused).toBe(true);
+    expect(onFailure).toHaveBeenCalledWith('stalled');
+    el.dispatch('ended');
+    expect(onDone).toHaveBeenCalledExactlyOnceWith(false);
+    expect(q.speaking()).toBe(false);
+  });
+});
 
 describe('audioQueue barge-in fade', () => {
   it('clear() flips the queue idle immediately but fades the clip before pausing it', async () => {
@@ -455,10 +512,54 @@ describe('audioQueue playhead stale check (261010)', () => {
     expect(said(onSpeak)).toEqual(['still talking.', 'next one.']);
   });
 
+  it('quietly releases a waiting blob when the main process retires it during synthesis', () => {
+    const q = createAudioQueue(vi.fn());
+    const onDone = vi.fn(), onFailure = vi.fn(), nextDone = vi.fn();
+    let retired = false;
+    const old = q.enqueueStream('sui','old',1,{blob:true, stale:()=>retired, onDone, onFailure});
+    clip(q, 'next', undefined, nextDone);
+    retired = true;
+    old.end();
+    expect(onDone.mock.calls).toEqual([[false]]);
+    expect(onFailure).not.toHaveBeenCalled();
+    FakeAudio.instances.at(-1)!.dispatch('ended');
+    expect(nextDone.mock.calls).toEqual([[true]]);
+  });
+
   it('plays a clip whose check says fresh', () => {
     const onSpeak = vi.fn();
     const q = createAudioQueue(onSpeak);
     clip(q, 'fresh line.', () => false);
     expect(said(onSpeak)).toEqual(['fresh line.']);
   });
+});
+
+
+describe('Buddy delivery lifecycle',()=>{
+ it('acknowledges start only when audible and completion only at audio end',()=>{
+  const q=createAudioQueue(vi.fn()),onStarted=vi.fn(),onDone=vi.fn();
+  const h=q.enqueueStream('buddy','question',1,{blob:true,onStarted,onDone});
+  h.push(new ArrayBuffer(8));h.end();
+  const el=FakeAudio.instances.at(-1)!;
+  expect(onStarted).not.toHaveBeenCalled();el.dispatch('playing');expect(onStarted).toHaveBeenCalledOnce();
+  expect(onDone).not.toHaveBeenCalled();el.dispatch('ended');expect(onDone).toHaveBeenCalledWith(true);
+ });
+ it('revalidates a waiting blob after synthesis completes',()=>{
+  let invalid=false;const onStarted=vi.fn(),onDone=vi.fn();
+  const q=createAudioQueue(vi.fn());
+  const h=q.enqueueStream('buddy','old question',1,{blob:true,onStarted,onDone,stale:()=>invalid});
+  invalid=true;h.push(new ArrayBuffer(8));h.end();
+  expect(onStarted).not.toHaveBeenCalled();expect(onDone).toHaveBeenCalledWith(false);
+ });
+});
+
+it('focus cancellation drops only invalid unsolicited audio and preserves a direct answer',()=>{
+ let focused=false;const automaticDone=vi.fn(),directDone=vi.fn();const q=createAudioQueue(vi.fn());
+ const automatic=q.enqueueStream('buddy','automatic',1,{blob:true,stale:()=>focused,onDone:automaticDone});
+ const direct=q.enqueueStream('buddy','direct answer',1,{blob:true,stale:()=>false,onDone:directDone});
+ focused=true;q.discardInvalid();
+ expect(automaticDone).toHaveBeenCalledWith(false);expect(directDone).not.toHaveBeenCalled();
+ automatic.push(new ArrayBuffer(8));automatic.end();
+ direct.push(new ArrayBuffer(8));direct.end();FakeAudio.instances.at(-1)!.dispatch('ended');
+ expect(directDone).toHaveBeenCalledWith(true);
 });

@@ -101,8 +101,8 @@ describe('findDstInstall', () => {
     deps.registrySteamPath = async () => 'X:\\Steam';
     expect((await findDstInstall(deps)).found?.installPath).toBe(path.join('X:\\Steam', 'steamapps', 'common', "Don't Starve Together"));
     const mac = modsDirFor('/Users/me/Library/Application Support/Steam/steamapps/common/Don\'t Starve Together', 'darwin');
-    expect(mac).toBe("/Users/me/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app/Contents/mods");
-    expect(steamRootCandidates({ platform: 'darwin', home: '/Users/me', env: {} })).toEqual(['/Users/me/Library/Application Support/Steam']);
+    expect(mac).toBe(path.join('/Users/me/Library/Application Support/Steam/steamapps/common/Don\'t Starve Together', 'dontstarve_steam.app', 'Contents', 'mods'));
+    expect(steamRootCandidates({ platform: 'darwin', home: '/Users/me', env: {} })).toEqual([path.join('/Users/me', 'Library', 'Application Support', 'Steam')]);
   });
 });
 
@@ -132,22 +132,22 @@ describe('install + detect', () => {
   const vdfMac = `"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"${root}"\n\t\t"apps"\n\t\t{\n\t\t\t"322330"\t\t"1"\n\t\t}\n\t}\n}\n`;
 
   it('resolves the mod source from the pack assets first, then the dev tree', async () => {
-    const deps = fakeFs({ '/pack/assets/dst-mod/sei/modinfo.lua': 'version = "0.1.0"' }, [], 'darwin');
-    expect(await resolveModSource('/pack', deps)).toBe('/pack/assets/dst-mod/sei');
-    const dev = fakeFs({ '/repo/native/dst-mod/sei/modinfo.lua': 'version = "0.1.0"' }, [], 'darwin');
-    expect(await resolveModSource('/repo', dev)).toBe('/repo/native/dst-mod/sei');
+    const deps = fakeFs({ [path.join('/pack', 'assets/dst-mod/sei/modinfo.lua')]: 'version = "0.1.0"' }, [], 'darwin');
+    expect(await resolveModSource('/pack', deps)).toBe(path.join('/pack', 'assets/dst-mod/sei'));
+    const dev = fakeFs({ [path.join('/repo', 'native/dst-mod/sei/modinfo.lua')]: 'version = "0.1.0"' }, [], 'darwin');
+    expect(await resolveModSource('/repo', dev)).toBe(path.join('/repo', 'native/dst-mod/sei'));
     expect(await resolveModSource('/nothing', dev)).toBeNull();
     expect(modVersionFrom('name = "x"\nversion = "0.1.0"\n')).toBe('0.1.0');
     expect(modVersionFrom(null)).toBeNull();
   });
 
   it('copies the mod into the game and force-enables it; detect reads it back', async () => {
-    const deps = fakeFs({ [vdfPath]: vdfMac, '/pack/assets/dst-mod/sei/modinfo.lua': 'version = "0.1.0"' }, [install], 'darwin');
+    const deps = fakeFs({ [vdfPath]: vdfMac, [path.join('/pack', 'assets/dst-mod/sei/modinfo.lua')]: 'version = "0.1.0"' }, [install], 'darwin');
     const before = await detectInstall(deps);
     expect(before).toMatchObject({ kind: 'found', installPath: install, modsDir, modInstalled: false, enabled: false });
     const progress = vi.fn();
     const after = await installMod({ packRoot: '/pack', onProgress: progress }, deps);
-    expect(deps.copies).toEqual([['/pack/assets/dst-mod/sei', path.join(modsDir, 'sei')]]);
+    expect(deps.copies).toEqual([[path.join('/pack', 'assets/dst-mod/sei'), path.join(modsDir, 'sei')]]);
     expect(deps.writes[path.join(modsDir, 'modsettings.lua')]).toContain('ForceEnableMod("sei")');
     expect(progress.mock.calls.map((c) => c[0])).toEqual(['copying', 'enabling']);
     // The copy is faked, so modinfo is not on "disk": enabled is what detect can see.
@@ -160,12 +160,12 @@ describe('install + detect', () => {
 
   it('replaces an older installed helper (the old folder goes first) and copies over a same-version or newer one (260925)', async () => {
     const installed = path.join(modsDir, 'sei', 'modinfo.lua');
-    const packInfo = '/pack/assets/dst-mod/sei/modinfo.lua';
+    const packInfo = path.join('/pack', 'assets/dst-mod/sei/modinfo.lua');
     const older = fakeFs({ [vdfPath]: vdfMac, [packInfo]: 'version = "0.2.1"', [installed]: 'version = "0.2.0"' }, [install], 'darwin');
     const progress = vi.fn();
     await installMod({ packRoot: '/pack', onProgress: progress }, older);
     expect(older.removed).toEqual([path.join(modsDir, 'sei')]);
-    expect(older.copies).toEqual([['/pack/assets/dst-mod/sei', path.join(modsDir, 'sei')]]);
+    expect(older.copies).toEqual([[path.join('/pack', 'assets/dst-mod/sei'), path.join(modsDir, 'sei')]]);
     expect(progress.mock.calls.map((c) => c[0])).toEqual(['replacing', 'copying', 'enabling']);
 
     // Same version: the copy still runs (it repairs a damaged folder) but nothing is removed.

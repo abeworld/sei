@@ -1,3 +1,4 @@
+import { buddyCommand } from '@shared/buddyPolicy';
 /**
  * Backseat store (260728, rebuilt 260803).
  *
@@ -64,6 +65,7 @@ import {
   pickHintedSource,
   type BackseatGameSelection,
 } from '../../../../shared/backseatGames';
+import { POE_SOURCE, poeProfile } from '@shared/poe2';
 import { startCapture, stopCapture, type CaptureHandle } from '../backseat/captureController';
 import {
   captureErrorClass,
@@ -71,6 +73,7 @@ import {
   type BackseatStartTrigger,
 } from '../../../../shared/callEndReasons';
 import { sei } from '../ipcClient';
+import { useBuddyStore } from './useBuddyStore';
 import { t } from '../i18n';
 import { visionGateReason } from '../visionGate';
 import { useDataStore } from './useDataStore';
@@ -145,6 +148,7 @@ interface BackseatStore {
   active: Record<string, boolean>;
   /** Who we are sharing a screen with right now, if anyone. */
   sharingFor: string | null;
+  poeSession: string | null;
   /** The shared stream, for the preview in the call window. */
   stream: MediaStream | null;
   /** What is being shared, for the label under the preview. */
@@ -214,6 +218,11 @@ interface BackseatStore {
  *  state to render, and putting it in the store would make every consumer
  *  re-render on a reference that never means anything to them. */
 let capture: CaptureHandle | null = null;
+// A canceled startup must finish its own teardown before another startup can
+// register a main-process session. Otherwise ending the old character's session
+// can accidentally end its replacement.
+let startupDrain: Promise<void> | null = null;
+let captureSessionId: string | undefined;
 
 /** Push unsubscribers, torn down on HMR dispose (see useChessStore). */
 let offState: (() => void) | null = null;
@@ -240,7 +249,26 @@ function clearWatchTimer(): void {
   watchTimer = null;
 }
 
+/** PoE has a manual inspection session and never starts desktop capture. */
+export function startPoeSession(id: string) {
+  const store = useBackseatStore.getState();
+  if (store.starting || store.sharingFor) return;
+  store.stopWatch();
+  store.clearPendingShare();
+  return store.share(id, { id: POE_SOURCE, name: 'PoE 2 · manual only', kind: 'window', thumbnail: '' });
+}
+
 /** The armed-grid + send path, for whoever is showing the share UI. */
+export async function askPoe(characterId:string,text:string,conversationOnly=false,fromSpeech=false,span?:{t0:number;t1:number}):Promise<void>{
+  const {poeSession,sharingFor}=useBackseatStore.getState();
+  if(!poeSession||sharingFor!==characterId||!text.trim())throw Error('Start PoE 2 in Buddy first.');
+  const now=Date.now();
+  // Includes final recognition and echo checks between mic cutoff and dispatch.
+  const duration=(ms:number)=>Math.min(600000,Math.max(0,Math.round(ms)));
+  const speechTiming=fromSpeech&&span?{micMs:duration(span.t1-span.t0),sttMs:duration(now-span.t1)}:undefined;
+  const result=await sei.backseatTick({characterId,sessionId:poeSession,kind:'user',text:text.slice(0,4000),capturedAt:now,grid:'',frameAges:[],conversationOnly,fromSpeech,speechTiming,awaitOutcome:true});
+  if(result && !['spoke','aborted'].includes(result) && !(result==='silent' && buddyCommand(text)==='focus'))throw Error('PoE 2 question '+result);
+}
 export function backseatCapture(): CaptureHandle | null {
   return capture;
 }
@@ -315,10 +343,13 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
     characterId: string,
     source: BackseatSource,
     skipOpening: boolean,
+    valid?: () => boolean,
   ): Promise<CaptureHandle> => {
     let mine: CaptureHandle | null = null;
     const started = await startCapture(characterId, source.id, source.name, {
       onEnded: () => onCaptureEnded(characterId, () => mine, source),
+      sessionId: captureSessionId,
+      valid,
       ...(skipOpening ? { skipOpening: true } : {}),
     });
     mine = started;
@@ -372,7 +403,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
         }
         if (!pick) continue;
         try {
-          const started = await openCapture(characterId, pick.source, true);
+          const started = await openCapture(characterId, pick.source, true, stillOurs);
           if (!stillOurs()) {
             started.stop();
             return;
@@ -417,6 +448,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
   return {
     active: {},
     sharingFor: null,
+    poeSession: null,
     stream: null,
     sourceName: null,
     starting: false,
@@ -425,19 +457,37 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
     watch: null,
 
     share: async (characterId, source, game, trigger = 'picker') => {
-      if (get().starting) return false;
+      if (get().starting || get().poeSession || (source.id===POE_SOURCE&&get().sharingFor)) return false;
+      const manual=source.id===POE_SOURCE;
+      if(!manual&&(/^Path of Exile 2\b/i.test(source.name)||poeProfile(useBuddyStore.getState().configs[characterId]))){
+        set({error:'Use Buddy → Start PoE 2 for manual inspection.'});
+        return false;
+      }
       const epoch = scopeEpoch;
-      shareGen += 1;
+      const generation = ++shareGen;
+      const previousStartup = startupDrain;
+      let drained!: () => void;
+      const mine = new Promise<void>(resolve => { drained = resolve; });
+      startupDrain = mine;
+      const valid = () => epoch === scopeEpoch && generation === shareGen;
+      const endObsolete = async () => {
+        await sei.backseatEnd(characterId, epoch !== scopeEpoch ? 'scope_changed' : 'user_stop').catch(() => {});
+      };
       set({ starting: true, error: null });
+      try {
+      if (previousStartup) await previousStartup;
+      if (!valid()) return false;
       // Order matters: main registers the session first, so a start it refuses
       // (a live Minecraft summon) never leaves a capture running with nothing
       // to send ticks to.
       try {
-        await sei.backseatStart(characterId, source.id, source.name, 'voice', game, trigger);
+        const state = await sei.backseatStart(characterId, source.id, source.name, 'voice', game, trigger);
+        if (valid()) captureSessionId = state?.sessionId;
+        if(valid())await useBuddyStore.getState().load(characterId);
       } catch (err) {
         // Refused because the account is changing (ACCOUNT_SWITCHING), or it
         // changed while main answered: resetForScope already reset the store.
-        if (epoch !== scopeEpoch) return false;
+        if (!valid()) return false;
         const msg = (err as Error).message ?? '';
         set({
           starting: false,
@@ -456,26 +506,36 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
         });
         return false;
       }
-      if (epoch !== scopeEpoch) {
+      if (!valid()) {
         // The account changed after main accepted the session. Main's switch
         // ends its sessions itself; ending it here too covers a session that
         // registered after that sweep. A no-op when it is already gone.
-        void sei.backseatEnd(characterId, 'scope_changed').catch(() => {});
+        await endObsolete();
         return false;
       }
+      if(manual){
+        if(!captureSessionId||!poeProfile(useBuddyStore.getState().configs[characterId])){
+          await endObsolete();
+          if(valid())set({starting:false,error:'Select a PoE 2 character first.'});
+          return false;
+        }
+        set({sharingFor:characterId,poeSession:captureSessionId,stream:null,sourceName:'PoE 2 · manual only',starting:false,error:null,active:{...get().active,[characterId]:true}});
+        return true;
+      }
       try {
-        const started = await openCapture(characterId, source, false);
-        if (epoch !== scopeEpoch) {
+        const started = await openCapture(characterId, source, false, valid);
+        if (!valid()) {
           // The account changed while capture was coming up.
-          stopCapture();
-          void sei.backseatEnd(characterId, 'scope_changed').catch(() => {});
+          started.stop();
+          await endObsolete();
           return false;
         }
         capture = started;
       } catch (err) {
         // Capture failed after main accepted the session, so unwind it rather
         // than leaving a session with no pictures.
-        void sei.backseatEnd(characterId, `capture_failed:${captureErrorClass(err)}`).catch(() => {});
+        await sei.backseatEnd(characterId, `capture_failed:${captureErrorClass(err)}`).catch(() => {});
+        if (!valid()) return false;
         set({
           starting: false,
           error: (err as Error).message || t('Could not read that window.'),
@@ -491,6 +551,10 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
         active: { ...get().active, [characterId]: true },
       });
       return true;
+      } finally {
+        drained();
+        if (startupDrain === mine) startupDrain = null;
+      }
     },
 
     armPendingShare: (characterId, source, game) => {
@@ -549,11 +613,12 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
       // The share toggle means "stop showing them my screen", which includes
       // waiting to show it.
       get().stopWatch();
+      get().clearPendingShare();
       const characterId = get().sharingFor;
       shareGen += 1; // a capture recovery in progress is over too
       capture = null;
       stopCapture();
-      set({ sharingFor: null, stream: null, sourceName: null, starting: false, error: null });
+      set({ sharingFor: null, poeSession:null, stream: null, sourceName: null, starting: false, error: null });
       if (!characterId) return;
       set((s) => {
         const next = { ...s.active };
@@ -588,6 +653,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
     },
 
     resetForScope: () => {
+      useBuddyStore.getState().reset();
       scopeEpoch += 1;
       shareGen += 1;
       if (pendingTimer) clearTimeout(pendingTimer);
@@ -601,6 +667,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
       set({
         watch: null,
         active: {},
+        poeSession:null,
         sharingFor: null,
         stream: null,
         sourceName: null,

@@ -24,6 +24,7 @@
  * ~8 messages/sec).
  */
 
+import type { LocalWhisperQuality } from './whisperModel';
 import { dbOf, pushEnv, type EnvSample, type MicEchoInfo } from './echoGate';
 import { createSttArbiter, type SttHint } from './sttArbiter';
 import { whisperMirrorFirst } from './mirrorPref';
@@ -32,13 +33,13 @@ import { isJunkTranscript } from './pfcSteer';
 
 export type DictationStatus = 'loading-model' | 'ready' | 'error';
 
-/** First-run model download is ~40MB; a stalled CDN must surface as an error
+/** Model weights download on first use (larger for higher quality); a stalled CDN must surface as an error
  * instead of an eternal "Connecting…" (260705 field report). */
 const MODEL_LOAD_TIMEOUT_MS = 180_000;
 
 export interface Dictation {
   /** Renderer-side mute: discard mic input without stopping the stream. */
-  setMuted(muted: boolean): void;
+  setMuted(muted: boolean, finish?: boolean): void;
   /** Half-duplex hold — true while companion audio is playing. 260705: no
    * longer a hard discard — during hold the VAD keeps listening at an
    * ELEVATED threshold so the player can barge in (see onBargeIn). */
@@ -605,6 +606,7 @@ export async function createDictation(opts: {
   /** `span` (260925): wall-clock bounds of the utterance's audio, when known. */
   onUtterance: (text: string, span?: { t0: number; t1: number }) => void;
   onStatus: (status: DictationStatus, detail?: string) => void;
+  onLocalOverload?: () => void;
   /** CONFIRMED barge-in: a word was transcribed from speech that opened during
    * hold. The owner should stop companion playback — which releases the hold —
    * and this same utterance then flows through onUtterance as usual. */
@@ -627,6 +629,8 @@ export async function createDictation(opts: {
    * keeps the English-only whisper-tiny.en; any other code loads the
    * multilingual model with that decode language pinned (whisperWorker.ts). */
   language?: string;
+  /** Microphone-only local model quality. Omitted retains stock fast; applies on next call. */
+  localWhisperQuality?: LocalWhisperQuality;
   /** 261101: the language a barge BURST word is expected in
    * (burstWordOffScript). Defaults to `language`. The voice store passes
    * burstLanguageFor(chat_language, UI language, OS locale), so a player with
@@ -749,7 +753,7 @@ export async function createDictation(opts: {
         fail('WorkerLoadError', 'speech recognition worker failed to load');
       };
       w.onmessage = (e: MessageEvent) => {
-        const msg = e.data as { type: string; id?: number; text?: string; message?: string; pct?: number };
+        const msg = e.data as { type: string; id?: number; text?: string; message?: string; pct?: number; reason?: string };
         if (msg.type === 'ready') {
           settled = true;
           clearTimeout(watchdog);
@@ -761,12 +765,13 @@ export async function createDictation(opts: {
           // moving percentage instead of looking hung for ~40MB.
           opts.onStatus('loading-model', `${Math.min(99, msg.pct)}`);
         } else if (msg.type === 'transcript' && typeof msg.id === 'number') {
+          if (msg.reason === 'superseded' || msg.reason === 'expired' || msg.reason === 'oversized') opts.onLocalOverload?.();
           localWaiters.get(msg.id)?.(msg.text ?? '');
           localWaiters.delete(msg.id);
         }
       };
     });
-    w.postMessage({ type: 'init', language: opts.language ?? 'en', mirrorFirst: whisperMirrorFirst() });
+    w.postMessage({ type: 'init', language: opts.language ?? 'en', mirrorFirst: whisperMirrorFirst(), ...(opts.localWhisperQuality ? { quality: opts.localWhisperQuality } : {}) });
   }
 
   let stream: MediaStream;
@@ -1689,7 +1694,8 @@ export async function createDictation(opts: {
   sink.connect(ctx.destination);
 
   return {
-    setMuted(m) {
+    setMuted(m, finish = false) {
+      if (m && finish && inSpeech && !suspect) flushUtterance();
       muted = m;
       if (m && inSpeech) resetUtterance();
     },

@@ -18,7 +18,7 @@
 
 import { readFile, appendFile, access } from 'node:fs/promises'
 import { atomicWrite } from '../storage/atomicWrite.js'
-import { withFileLock } from '../storage/fileLock.js'
+import { withMemoryFileLock as withFileLock } from '../storage/fileLock.js'
 
 const HEADER =
   '# Memory\n' +
@@ -162,9 +162,11 @@ function archivePath(filePath) {
 async function archiveAppend(filePath, chunk) {
   try {
     const dest = archivePath(filePath)
-    let needHeader = false
-    try { await access(dest) } catch { needHeader = true }
-    await appendFile(dest, (needHeader ? ARCHIVE_HEADER : '') + chunk)
+    await withFileLock(dest, async () => {
+      let needHeader = false
+      try { await access(dest) } catch { needHeader = true }
+      await appendFile(dest, (needHeader ? ARCHIVE_HEADER : '') + chunk)
+    })
   } catch { /* best-effort */ }
 }
 

@@ -1,3 +1,4 @@
+import {INSPECTION_TTL_MS} from './inspectionSnapshot';
 /**
  * Backseat capture controller (260728) — the renderer half of the session.
  *
@@ -20,6 +21,10 @@
  */
 
 import { sei } from '../ipcClient';
+import { buddyCommand } from '@shared/buddyPolicy';
+import { buddyNeedsVisualDetail, BUDDY_CAPTURE_WIDTH, BUDDY_CAPTURE_HEIGHT } from '@shared/buddyVisual';
+import { buddyContextKey, buddyNeedsTemporalEvidence } from '@shared/buddyEvidence';
+import { useBuddyStore,beginBuddyQuestion } from '../stores/useBuddyStore';
 import {
   BUFFER_MS,
   CLIP_MS,
@@ -37,6 +42,7 @@ import {
   SWITCH_DWELL_MS,
   shouldRetryOpening,
   type BackseatTickKind,
+  type BackseatDetail,
   type BackseatTickOutcome,
 } from '../../../../shared/backseatIpc';
 import { pushEnv, shareVoiceDuring, SHARE_VOICE_LEAD_MS, type EnvSample } from '../voice/echoGate';
@@ -103,7 +109,7 @@ export interface CaptureHandle {
    * BackseatTick.mic); `t0`/`t1` are the utterance's span, used to judge
    * whether the shared window was playing speech under it.
    */
-  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }) => Promise<void>;
+  sendUserTick: (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; awaitOutcome?:boolean; valid?: () => boolean}) => Promise<void>;
   /**
    * The companion just said something. Push the scheduled look back a full
    * fresh interval: main already spoke about these seconds, and an idle tick
@@ -159,7 +165,7 @@ let active: CaptureHandle | null = null;
  */
 type AudioSource =
   | { kind: 'track'; track: MediaStreamTrack }
-  | { kind: 'tap'; sampleRate: number; channels: number }
+  | { kind: 'tap'; sampleRate: number; channels: number; leaseId?: string }
   | { kind: 'none' };
 
 /** Gain metering window: ~32 ms at 16 kHz, close to the old analyser's. */
@@ -213,13 +219,14 @@ async function findLoopbackDevice(): Promise<string | null> {
  */
 async function openStream(
   sourceId: string,
+  detailed = false,
 ): Promise<{ stream: MediaStream; audioSource: AudioSource }> {
   const video = {
     mandatory: {
       chromeMediaSource: 'desktop',
       chromeMediaSourceId: sourceId,
-      maxWidth: CAPTURE_W,
-      maxHeight: CAPTURE_H,
+      maxWidth: detailed ? BUDDY_CAPTURE_WIDTH : CAPTURE_W,
+      maxHeight: detailed ? BUDDY_CAPTURE_HEIGHT : CAPTURE_H,
       maxFrameRate: CAPTURE_FPS,
     },
   } as unknown as MediaTrackConstraints;
@@ -391,7 +398,7 @@ function startAudioPipeline(
     stop: () => {
       off();
       void writer?.close().catch(() => {});
-      void sei.backseatAudioStop().catch(() => {});
+      if (source.leaseId) void sei.backseatAudioStop(source.leaseId).catch(() => {});
     },
   };
 }
@@ -401,6 +408,9 @@ export async function startCapture(
   sourceId: string,
   sourceName: string,
   opts: {
+    sessionId?: string;
+    /** Startup was canceled before capture finished opening. */
+    valid?: () => boolean;
     /** 261004: the shared window went away (the OS ended the track), after
      *  capture was torn down. 261023: the owner decides what that means
      *  (look for the window again, or end the session with 'capture_lost');
@@ -412,11 +422,19 @@ export async function startCapture(
   } = {},
 ): Promise<CaptureHandle> {
   stopCapture();
-  const { stream, audioSource } = await openStream(sourceId);
+  const { stream, audioSource } = await openStream(sourceId, !!useBuddyStore.getState().configs[characterId]?.enabled);
+  const cancelStartup = (): void => {
+    stream.getTracks().forEach(t => t.stop());
+    if (audioSource.kind === 'tap' && audioSource.leaseId) void sei.backseatAudioStop(audioSource.leaseId).catch(() => {});
+  };
+  if (opts.valid?.() === false) {
+    cancelStartup();
+    throw new Error('Screen sharing was stopped.');
+  }
   const videoTrack = stream.getVideoTracks()[0];
   if (!videoTrack) {
     stream.getTracks().forEach((t) => t.stop());
-    if (audioSource.kind === 'tap') void sei.backseatAudioStop().catch(() => {});
+    if (audioSource.kind === 'tap' && audioSource.leaseId) void sei.backseatAudioStop(audioSource.leaseId).catch(() => {});
     throw new Error('The shared window produced no video.');
   }
 
@@ -429,6 +447,11 @@ export async function startCapture(
     if (cfg?.chat_language) language = cfg.chat_language;
   } catch {
     /* English is the right default */
+  }
+  if (opts.valid?.() === false) {
+    cancelStartup();
+    worker.terminate();
+    throw new Error('Screen sharing was stopped.');
   }
 
   // ── The switch dwell (260806) ───────────────────────────────────────────
@@ -592,7 +615,7 @@ export async function startCapture(
   // Continuously encoding 720p60 for a whole session is by far the most
   // expensive thing here, and it exists only so a rare save_clip has something
   // to harvest. With clipping off, none of it runs.
-  if (CLIPS_ENABLED) {
+  if (CLIPS_ENABLED && !(useBuddyStore.getState().configs[characterId]?.enabled && !useBuddyStore.getState().configs[characterId]?.clips)) {
     cycle(0);
     cycleTimers.push(window.setInterval(() => cycle(0), CLIP_PERIOD_MS));
     staggerTimer = window.setTimeout(() => {
@@ -638,6 +661,16 @@ export async function startCapture(
   // so a session can be checked for whether the log spacing held, and nothing
   // downstream reads it.
   let seq = 0;
+  const pendingDetails = new Map<string, (d: BackseatDetail | null) => void>();
+  const detail = (includeTiles = false): Promise<BackseatDetail | null> => new Promise(resolve => {
+    const requestId = `d${++seq}`;
+    pendingDetails.set(requestId, resolve);
+    worker.postMessage({ type: 'detail', requestId, includeTiles });
+    window.setTimeout(() => { if (pendingDetails.delete(requestId)) resolve(null); }, 1800);
+  });
+  let heldDetail: BackseatDetail | null = null;
+  let detailGeneration = 0;
+  let heldDetailPromise: Promise<BackseatDetail | null> | null = null;
   const pendingGrids = new Map<string, (g: Grid | null) => void>();
   const composite = (): Promise<Grid | null> => {
     const requestId = `g${++seq}`;
@@ -672,6 +705,9 @@ export async function startCapture(
   let stopped = false;
   /** Grid latched when the player began speaking or typing. */
   let held: Grid | null = null;
+  const offBuddyProfile=useBuddyStore.subscribe((next,prev)=>{
+    if(buddyContextKey(next.configs[characterId])!==buddyContextKey(prev.configs[characterId])){held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;}
+  });
   /** Single-flight guard so a burst of keystrokes composites once, not once
    *  per character — the "avoid overloading" case. */
   let arming = false;
@@ -681,6 +717,8 @@ export async function startCapture(
     grid: Grid,
     extra: {
       text?: string;
+      awaitOutcome?: boolean;
+      detail?: { referent?: BackseatDetail; current?: BackseatDetail };
       joltReason?: 'gain' | 'color' | 'switch';
       sinceSwitchS?: number;
       transcript?: string;
@@ -695,6 +733,7 @@ export async function startCapture(
     );
     try {
       return await sei.backseatTick({
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
         characterId,
         kind,
         grid: grid.dataUrl,
@@ -724,6 +763,7 @@ export async function startCapture(
   };
 
   worker.onmessage = (e: MessageEvent): void => {
+    if (e.data.type === 'detail') { const resolve = pendingDetails.get(e.data.requestId); pendingDetails.delete(e.data.requestId); resolve?.(e.data.detail); return; }
     const msg = e.data as
       | { type: 'thumb'; at: number; thumb: Uint8ClampedArray }
       | { type: 'grid'; requestId: string; grid: Grid | null }
@@ -944,6 +984,10 @@ export async function startCapture(
           }
         }
       });
+      heldDetail = null; ++detailGeneration; heldDetailPromise=null;
+      for (const resolve of pendingDetails.values()) resolve(null);
+      pendingDetails.clear();
+      offBuddyProfile();
       worker.postMessage({ type: 'stop' });
       // Give the worker a beat to close its bitmaps before the thread dies.
       window.setTimeout(() => worker.terminate(), 250);
@@ -952,6 +996,7 @@ export async function startCapture(
     },
     setPaused: (p: boolean) => {
       paused = p;
+      heldDetail = null; ++detailGeneration; heldDetailPromise=null;
       // A grid latched before the pause describes a moment the player has since
       // stepped away from; dropping it means unpausing starts clean. Same for a
       // pending switch: whatever changed is old news by the time they unpause.
@@ -966,6 +1011,11 @@ export async function startCapture(
       // Already holding something recent enough to still be about this moment.
       if (held && Date.now() - held.capturedAt < USER_GRID_MAX_AGE_MS) return;
       arming = true;
+      if (useBuddyStore.getState().configs[characterId]?.enabled) {
+        const generation=++detailGeneration;
+        heldDetailPromise=detail();
+        void heldDetailPromise.then(d=>{if(generation===detailGeneration&&!stopped&&!paused)heldDetail=d;});
+      }
       void (async () => {
         try {
           const grid = await composite();
@@ -975,17 +1025,67 @@ export async function startCapture(
         }
       })();
     },
-    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }) => {
-      if (stopped) return;
+    sendUserTick: async (text: string, mic?: { ttsGapMs: number | null; t0: number; t1: number }, options?: {detail?: BackseatDetail; conversationOnly?: boolean; awaitOutcome?:boolean; valid?: () => boolean}) => {
+      if (stopped) {if(options?.detail || options?.conversationOnly || options?.awaitOutcome)throw new Error('Share ended. Start a new share before asking.');return;}
+      const pendingQuestion=useBuddyStore.getState().configs[characterId]?.enabled?beginBuddyQuestion(characterId):null;
+      try {
+       const profileKey=()=>buddyContextKey(useBuddyStore.getState().configs[characterId]);
+      const sendProfile=profileKey();
+      const sendValid=()=>{
+        const valid=!stopped && (pendingQuestion?.valid()??true) && profileKey()===sendProfile && options?.valid?.()!==false && (!options?.detail || Date.now()-options.detail.capturedAt<INSPECTION_TTL_MS);
+        if(!valid&&(options?.detail || options?.conversationOnly || options?.awaitOutcome))throw new Error('Request stopped, expired or the share/profile changed. Please ask again.');
+        return valid;
+      };
+      const buddyCfg=useBuddyStore.getState().configs[characterId];
+      const command=buddyCfg?.enabled?buddyCommand(text):null;
+      const needsOutcome=!!(options?.detail||options?.awaitOutcome);
+      const requireAnswer=(outcome:BackseatTickOutcome|undefined)=>{
+        if(needsOutcome&&outcome!=='spoke')throw new Error(options?.detail
+          ?`Inspection did not produce an answer (${outcome??'not acknowledged'}). Preview kept; wait or stop the current answer before retrying.`
+          :`Quick help did not produce an answer (${outcome??'not acknowledged'}). Nothing will retry automatically.`);
+      };
+      if(command==='focus'||command==='chat') await useBuddyStore.getState().focus(characterId,command==='focus');
+      if (options?.conversationOnly) {
+        if (!buddyCfg?.enabled) throw new Error('Enable Buddy for text follow-ups.');
+        if (options.detail) throw new Error('Choose text follow-up or an inspection, not both.');
+        held=null;heldDetail=null;heldDetailPromise=null;++detailGeneration;
+        if (!sendValid()) return;
+        // No compositor, detail capture or game-audio transcription flush.
+        pendingQuestion?.finish();
+        const outcome=await sei.backseatTick({sessionId:opts.sessionId,characterId,kind:'user',grid:'',capturedAt:Date.now(),text,frameAges:[],conversationOnly:true,awaitOutcome:true});
+        if (outcome!=='spoke' && !(outcome==='silent' && command)) throw new Error(`Follow-up did not produce an answer (${outcome??'not acknowledged'}). Wait or stop the current answer before retrying.`);
+        return;
+      }
       // The latch is best-effort. If it never armed (the player pasted a whole
       // message, or typed faster than one composite), or it armed so long ago
       // that it no longer shows what they mean, compose one now.
+      const pendingDetail=heldDetailPromise;
+      heldDetailPromise=null;
+      if(pendingDetail) heldDetail=await pendingDetail;
+      ++detailGeneration;
       let grid = held;
       held = null;
       if (!grid || Date.now() - grid.capturedAt > USER_GRID_MAX_AGE_MS) {
         grid = await composite();
       }
-      if (!grid) return;
+      if (!sendValid())return;
+      const visual = !!useBuddyStore.getState().configs[characterId]?.enabled;
+      const nativeDetail = visual && (!!options?.detail || buddyNeedsVisualDetail(text));
+       const referent = (nativeDetail || buddyNeedsTemporalEvidence(text)) && !options?.detail && heldDetail && Date.now() - heldDetail.capturedAt < USER_GRID_MAX_AGE_MS ? heldDetail : null;
+      heldDetail = null;
+      // A temporarily empty montage ring does not mean the native frame is unavailable.
+      // Every ordinary Buddy question gets a fresh overview. The classifier
+      // only adds native crops; short follow-ups must not lose the screen.
+      const current = visual ? options?.detail ?? await detail(nativeDetail) : null;
+      if (!sendValid()) return;
+      if (current) console.log(`[buddy] visual evidence: source=${current.sourceWidth ?? current.width}x${current.sourceHeight ?? current.height}, overview=${current.width}x${current.height}, nativeTiles=${current.tiles?.length ?? 0}`);
+      const detailViews = visual && (referent || current) ? { ...(referent ? { referent } : {}), ...(current ? { current } : {}) } : undefined;
+      if (!grid) {
+        pendingQuestion?.finish();
+        const outcome=await sei.backseatTick({sessionId:opts.sessionId,characterId,kind:'user',grid:'',capturedAt:current?.capturedAt??Date.now(),text,frameAges:[],...(detailViews?{detail:detailViews}:{captureUnavailable:true}),...(needsOutcome?{awaitOutcome:true}:{})});
+        requireAnswer(outcome);
+        return;
+      }
       // What the game said around the moment they reacted to — the flush
       // window reaches back far enough to cover a held grid's span.
       const transcript = await tickTranscript();
@@ -1006,7 +1106,11 @@ export async function startCapture(
             ),
           }
         : undefined;
-      await sendTick('user', grid, { text, transcript, ...(micInfo ? { mic: micInfo } : {}) });
+      if(!sendValid())return;
+      pendingQuestion?.finish();
+      const outcome=await sendTick('user', grid, { text, transcript, ...(detailViews ? { detail: detailViews } : {}), ...(needsOutcome?{awaitOutcome:true}:{}), ...(micInfo ? { mic: micInfo } : {}) });
+      requireAnswer(outcome);
+      } finally {pendingQuestion?.finish();}
     },
     noteSpoke: () => {
       lastSpokeLocalAt = Date.now();

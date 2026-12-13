@@ -78,7 +78,7 @@ export function recordLaunch(userDataDir: string, appVersion: string, now: Date 
     );
     return kind;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return 'seen';
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST' && existsSync(marker)) return 'seen';
     console.warn(`[sei] install marker: ${(err as Error).message}`);
     return 'unrecorded';
   }
@@ -119,7 +119,7 @@ export function macAppLocation(exePath: string, homeDir: string, inApplications:
   if (exePath.includes('/AppTranslocation/')) return 'translocated';
   if (inApplications) return 'applications';
   if (exePath.startsWith('/Volumes/')) return 'volume';
-  const downloads = path.join(homeDir, 'Downloads') + path.sep;
+  const downloads = path.posix.join(homeDir, 'Downloads') + '/';
   if (homeDir && exePath.startsWith(downloads)) return 'downloads';
   return 'other';
 }

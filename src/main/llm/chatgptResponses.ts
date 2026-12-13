@@ -223,7 +223,7 @@ export function createChatgptProvider(opts: {
       try {
         return await once(p, tok.token, controller.signal, rearm);
       } catch (err) {
-        if ((err as { code?: string })?.code !== 'CHATGPT_AUTH') throw err;
+        if ((err as { code?: string })?.code !== 'CHATGPT_AUTH' || p.maxRetries === 0) throw err;
         // One forced refresh + one retry. A 401 on the retry means the
         // sign-in itself is refused: terminal, latched by the session, and
         // the player is asked to sign in again (no loop every turn).

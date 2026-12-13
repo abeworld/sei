@@ -4,8 +4,8 @@
  * Same pattern as chessLog: rides the bot log pipeline (logRouter) so a
  * backseat session can be diagnosed from the in-app developer console
  * (LogsBar) without new plumbing:
- *   - rolling file `backseat-<characterId>-<ts>.log` in <userData>/logs,
- *     pruned by the same startup pass as bot logs;
+ *   - traditional Backseat sessions also write a log under <userData>/logs.
+ *     Buddy keeps its diagnostic stream in memory only.
  *   - batched `bot:log:batch` IPC into LogsBar.
  *
  * What gets logged: gate calls (score, cutoff, latency, verdict), gate skips,
@@ -37,10 +37,11 @@ export const NULL_BACKSEAT_LOG: BackseatLog = {
 export async function createBackseatLog(
   characterId: string,
   sendBatch: (batch: LogBatch) => void,
+  memoryOnly = false,
 ): Promise<BackseatLog> {
   let router: LogRouter;
   try {
-    router = await createLogRouter({ characterId: `backseat-${characterId}`, sendBatch });
+    router = await createLogRouter({ characterId: `backseat-${characterId}`, sendBatch, memoryOnly });
   } catch {
     return NULL_BACKSEAT_LOG;
   }

@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
+import type { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import {
   asarPackageVersion,
@@ -315,7 +317,7 @@ describe('parseSqVersion', () => {
 describe('asarPackageVersion', () => {
   it('reads package.json out of a real app.asar without Electron', async () => {
     const asar = createRequire(import.meta.url)('@electron/asar') as {
-      createPackage: (src: string, dest: string) => Promise<void>;
+      createPackage: (src: string, dest: string) => Promise<Writable>;
     };
     const os = await import('node:os');
     const fs = await import('node:fs');
@@ -326,7 +328,9 @@ describe('asarPackageVersion', () => {
       fs.writeFileSync(path.join(src, 'dist', 'index.js'), 'x'.repeat(5000));
       fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({ name: 'sei', version: '0.7.2-beta.1' }));
       const file = path.join(dir, 'app.asar');
-      await asar.createPackage(src, file);
+      // This installed ASAR writer resolves with out.end(), before the final
+      // package.json bytes necessarily reach disk. Parse a completed archive.
+      await finished(await asar.createPackage(src, file));
       const bytes = fs.readFileSync(file);
       const readAt = (o: number, n: number): Buffer => bytes.subarray(o, o + n);
       expect(asarPackageVersion(readAt)).toBe('0.7.2-beta.1');

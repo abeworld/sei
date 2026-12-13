@@ -29,7 +29,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { atomicWrite } from '../storage/atomicWrite.js'
-import { withFileLock } from '../storage/fileLock.js'
+import { withMemoryFileLock as withFileLock } from '../storage/fileLock.js'
 
 const FRONT_DELIM = '---'
 const KNOWN_KEYS = [

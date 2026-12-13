@@ -200,6 +200,20 @@ const api: RendererApi = {
   permissionsRelaunch: (resume) => ipcRenderer.invoke(IpcChannel.permissions.relaunch, resume),
 
   // Backseat (260728) — see src/shared/backseatIpc.ts.
+  onBuddyConfig: (cb) => { const listener = (_e: Electron.IpcRendererEvent, characterId: string, config: import('../shared/buddyPolicy').BuddyConfig) => cb(characterId, config); ipcRenderer.on(IpcChannel.buddy.config, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.config, listener); },
+  onBuddyShortcut: (cb) => { const listener = (_e: Electron.IpcRendererEvent, action: 'focus' | 'inspect' | 'talk' | 'region') => cb(action); ipcRenderer.on(IpcChannel.buddy.shortcut, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.shortcut, listener); },
+  knowledgeRestoreCompaction: (characterId) => ipcRenderer.invoke(IpcChannel.knowledge.restoreCompaction, characterId),
+  poeTracking:(characterId,sessionId,enable)=>ipcRenderer.invoke(IpcChannel.buddy.poeTracking,{characterId,sessionId,enable}),
+  buddyLauncher: process.env.SEI_BUDDY_V1 === '1',
+  buddyLocalVoice: process.env.SEI_BUDDY_V1 === '1' && process.env.SEI_BUDDY_QWEN === '1',
+  buddyVoiceStatus: (speaker) => ipcRenderer.invoke(IpcChannel.voice.buddyVoice, speaker),
+  buddyGet: (characterId) => ipcRenderer.invoke(IpcChannel.buddy.get, characterId),
+  buddySet: (characterId, config) => ipcRenderer.invoke(IpcChannel.buddy.set, { characterId, config }),
+  buddyFocus: (characterId, focus) => ipcRenderer.invoke(IpcChannel.buddy.focus, { characterId, focus }),
+  buddyClearDiagnostics: (characterId) => ipcRenderer.invoke(IpcChannel.buddy.clear, characterId),
+  buddyDiagnostics: (characterId) => ipcRenderer.invoke(IpcChannel.buddy.diagnostics, characterId),
+  buddyFeedback: (characterId, verdict) => ipcRenderer.invoke(IpcChannel.buddy.feedback, { characterId, verdict }),
+  buddyDelivery: (characterId, turnId, state) => ipcRenderer.invoke(IpcChannel.buddy.delivery, { characterId, turnId, state }),
   backseatSources: (opts?: { thumbnails?: boolean }) =>
     ipcRenderer.invoke(IpcChannel.backseat.sources, opts),
   backseatStart: (characterId, sourceId, sourceName, mode, game, trigger) =>
@@ -220,7 +234,7 @@ const api: RendererApi = {
     ipcRenderer.invoke(IpcChannel.backseat.getState, characterId),
   backseatTick: (tick) => ipcRenderer.invoke(IpcChannel.backseat.tick, tick),
   backseatAudioStart: () => ipcRenderer.invoke(IpcChannel.backseat.audioStart),
-  backseatAudioStop: () => ipcRenderer.invoke(IpcChannel.backseat.audioStop),
+  backseatAudioStop: (leaseId) => ipcRenderer.invoke(IpcChannel.backseat.audioStop, leaseId),
   backseatShareLabel: (sourceId) =>
     ipcRenderer.invoke(IpcChannel.backseat.shareLabel, sourceId),
   backseatInterrupt: (characterId) =>

@@ -66,6 +66,8 @@ import {
 import { PORTRAIT_MAX_BYTES, PORTRAIT_MAX_DIM } from './portraitImageUtil';
 import { parsePngIhdr } from './skinImageUtil';
 import { fillPersonaPlaceholders } from '../bot/brain/personaPlaceholders.js';
+import { withProfileOperation, type ProfileOperation } from './profile/scopedOperation';
+import { ACCOUNT_SWITCHING } from './profile/scopeBarrier';
 
 const PROXY_BASE_URL = process.env.SEI_PROXY_URL ?? 'https://api.sei.gg';
 
@@ -875,6 +877,7 @@ async function kusartPost(
 
 /** Abortable sleep for the polling loop (rejects when the deadline fires). */
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
     const onAbort = (): void => {
       clearTimeout(timer);
@@ -897,8 +900,11 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
  * wall-clock cap over the whole create → poll → download sequence via one
  * AbortController.
  */
-async function generatePortraitPng(prompt: string, styleId: string, jwt: string): Promise<Buffer> {
+async function generatePortraitPng(prompt: string, styleId: string, jwt: string, signal?: AbortSignal): Promise<Buffer> {
   const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
   const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS);
   try {
     const created = await kusartPost(
@@ -937,6 +943,7 @@ async function generatePortraitPng(prompt: string, styleId: string, jwt: string)
     return Buffer.from(await imgResp.arrayBuffer());
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -1288,7 +1295,7 @@ export function buildRegenPortraitPrompt(
 /* -------------------------------------------------------------------------- */
 
 /** Raw-PNG producer; the default is the KusArt proxy round trip. */
-export type PortraitGenerateFn = (prompt: string, styleId: string, jwt: string) => Promise<Buffer>;
+export type PortraitGenerateFn = (prompt: string, styleId: string, jwt: string, signal?: AbortSignal) => Promise<Buffer>;
 
 export interface RegeneratePortraitArgs {
   characterId: string;
@@ -1311,6 +1318,17 @@ export interface RegeneratePortraitArgs {
  * failures.
  */
 export async function regeneratePortrait(args: RegeneratePortraitArgs): Promise<PortraitRegenResult> {
+  try {
+    return await withProfileOperation((operation) => regeneratePortraitInScope(args, operation));
+  } catch (err) {
+    if ((err as { code?: string })?.code === ACCOUNT_SWITCHING) {
+      return { ok: false, code: 'generation_failed', message: 'Account changed. Please start generation again.' };
+    }
+    throw err;
+  }
+}
+
+async function regeneratePortraitInScope(args: RegeneratePortraitArgs, operation: ProfileOperation): Promise<PortraitRegenResult> {
   const { getCharacter } = await import('./characterStore');
   const char = await getCharacter(args.characterId);
   if (!char) return { ok: false, code: 'not_found', message: 'Character not found.' };
@@ -1349,7 +1367,8 @@ export async function regeneratePortrait(args: RegeneratePortraitArgs): Promise<
 
   let bytes: Buffer;
   try {
-    const raw = await generate(built.prompt, styleId, jwt);
+    operation.assertCurrent();
+    const raw = await generate(built.prompt, styleId, jwt, operation.signal);
     const cropped = await zoomToCharacter(raw);
     bytes = await toCompliantPortraitPng(cropped);
   } catch (err) {
@@ -1359,6 +1378,7 @@ export async function regeneratePortrait(args: RegeneratePortraitArgs): Promise<
 
   const { addPortraitVersion } = await import('./portraitStore');
   try {
+    operation.assertCurrent();
     const state = await addPortraitVersion({ characterId: char.id, bytes, source: 'regen' });
     return { ok: true, state };
   } catch (err) {
@@ -1385,7 +1405,22 @@ export async function generateUnique(
   input: GenerateUniqueInput,
   deps: GenerateUniqueDeps,
 ): Promise<GenerateUniqueResult> {
-  const { emit } = deps;
+  try {
+    return await withProfileOperation((operation) => generateUniqueInScope(input, deps, operation));
+  } catch (err) {
+    if ((err as { code?: string })?.code === ACCOUNT_SWITCHING) {
+      return { ok: false, code: 'generation_failed', message: 'Account changed. Please start generation again.' };
+    }
+    throw err;
+  }
+}
+
+async function generateUniqueInScope(
+  input: GenerateUniqueInput,
+  deps: GenerateUniqueDeps,
+  operation: ProfileOperation,
+): Promise<GenerateUniqueResult> {
+  const emit: GenEmit = (...args) => { if (!operation.signal.aborted) deps.emit(...args); };
   const gender: UniqueGender = input.gender;
 
   // ── Guard 1: backend mode ──────────────────────────────────────────────
@@ -1439,7 +1474,9 @@ export async function generateUnique(
   // save an orphan companion the user was told failed, or a "Try again" would
   // mint a duplicate into a slot the orphan already consumed.
   const cap = new AbortController();
-  const pipeline = runPipeline({ gender, dynamic, backendKind, jwt, userId, config, emit, signal: cap.signal });
+  operation.assertCurrent();
+  const pipeline = runPipeline({ gender, dynamic, backendKind, jwt, userId, config, emit,
+    operation, signal: AbortSignal.any([cap.signal, operation.signal]) });
   let capTimer: ReturnType<typeof setTimeout> | undefined;
   const capped = new Promise<GenerateUniqueResult>((resolve) => {
     capTimer = setTimeout(() => {
@@ -1467,8 +1504,9 @@ async function runPipeline(args: {
   emit: GenEmit;
   /** Set by the wall-clock cap: once aborted, the pipeline must not save. */
   signal: AbortSignal;
+  operation: ProfileOperation;
 }): Promise<GenerateUniqueResult> {
-  const { gender, dynamic, backendKind, jwt, userId, config, emit, signal } = args;
+  const { gender, dynamic, backendKind, jwt, userId, config, emit, signal, operation } = args;
 
   // ── Stage 'sheet' — soulcaster consolidation ───────────────────────────
   let sheet: Sheet;
@@ -1577,7 +1615,8 @@ async function runPipeline(args: {
     emit('portrait', 'start');
     let rawPng: Buffer;
     try {
-      rawPng = await generatePortraitPng(imagePrompt, styleId, imgJwt);
+      operation.assertCurrent();
+      rawPng = await generatePortraitPng(imagePrompt, styleId, imgJwt, signal);
     } catch (err) {
       emit('portrait', 'error', err instanceof Error ? err.message : String(err));
       return; // no portrait, no skin
@@ -1624,6 +1663,7 @@ async function runPipeline(args: {
     const expansionInput: Parameters<typeof expandPersona>[0] = {
       name: sheet.name,
       source: blurb,
+      signal,
       ...(castLanguage ? { language: castLanguage } : {}),
     };
     if (backendKind === 'cloud-proxy') {
@@ -1719,6 +1759,7 @@ async function runPipeline(args: {
 
   const { saveCharacter, saveCharacterRaw, getCharacter, recordCreation } = await import('./characterStore');
   try {
+    operation.assertCurrent();
     await saveCharacter(character);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1727,6 +1768,7 @@ async function runPipeline(args: {
   }
   // Count the creation against the daily cap (MAX_CREATIONS_PER_DAY) now that
   // the character exists on disk — the guard-3 pre-check reads this log.
+  operation.assertCurrent();
   await recordCreation();
 
   // Record the grant now that the cast is durably saved, so the next cast
@@ -1738,6 +1780,7 @@ async function runPipeline(args: {
   // next cast repeats this dynamic, which beats failing a finished cast.
   try {
     const { updateConfig } = await import('./configStore');
+    operation.assertCurrent();
     await updateConfig((cur) => {
       const ranked = cur.user_profile?.companion_dynamics ?? [];
       const granted = cur.dynamics_granted ?? [];
@@ -1753,6 +1796,7 @@ async function runPipeline(args: {
   if (portraitBytes) {
     try {
       const { applyPortrait } = await import('./portraitStore');
+      operation.assertCurrent();
       await applyPortrait({ characterId: id, bytes: portraitBytes });
     } catch (err) {
       emit('portrait', 'error', err instanceof Error ? err.message : String(err));
@@ -1761,6 +1805,7 @@ async function runPipeline(args: {
   if (skinBytes) {
     try {
       const { applyPng } = await import('./skinStore');
+      operation.assertCurrent();
       // Painted placeholder: keep skin_pending set for the first launch.
       await applyPng({ personaId: id, pngBytes: skinBytes, source: 'upload', skinPending: true });
     } catch (err) {
@@ -1784,6 +1829,7 @@ async function runPipeline(args: {
       .maybeSingle();
     const pub = (data as { public_id?: unknown } | null)?.public_id;
     if (typeof pub === 'string' && /^[A-Z0-9]{4}$/.test(pub)) {
+      operation.assertCurrent();
       const latest = await getCharacter(id);
       if (latest) await saveCharacterRaw({ ...latest, public_id: pub });
     }

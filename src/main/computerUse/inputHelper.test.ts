@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isAbortError } from './abortable';
 import { helperPath, MacInputHelper, type SpawnFn } from './inputHelper';
@@ -123,7 +124,7 @@ describe('MacInputHelper protocol', () => {
   });
 
   it('resolves the packaged and dev paths', () => {
-    expect(helperPath(true, '/R', '/A')).toBe('/R/mac-input/sei-mac-input');
-    expect(helperPath(false, '/R', '/A')).toBe('/A/resources/mac-input/sei-mac-input');
+    expect(helperPath(true, '/R', '/A')).toBe(path.join('/R', 'mac-input', 'sei-mac-input'));
+    expect(helperPath(false, '/R', '/A')).toBe(path.join('/A', 'resources', 'mac-input', 'sei-mac-input'));
   });
 });

@@ -73,6 +73,15 @@ describe('chatgpt main provider', () => {
     expect(s.getAccessToken).not.toHaveBeenCalled();
   });
 
+  it('honors an explicit zero-retry budget on authentication failure', async () => {
+    const fetchImpl = vi.fn(async () => errResp(401, { error: { code: 'invalid_token' } }));
+    const { s } = fakeSession();
+    const p = createChatgptProvider({ model: 'm', vision: 'yes', session: s, fetchImpl });
+    await expect(p.call({ ...params, maxRetries: 0 })).rejects.toMatchObject({ code: 'CHATGPT_AUTH' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(s.getAccessToken).toHaveBeenCalledTimes(1);
+  });
+
   it('a 401 forces one refresh and one retry', async () => {
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(errResp(401, { error: { code: 'invalid_token' } }))

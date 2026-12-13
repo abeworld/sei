@@ -79,7 +79,7 @@ describe('openAIResponseToAnthropic', () => {
     })
     expect(out.text).toBe('hi')
     expect(out.toolUses).toEqual([{ id: 'c1', name: 'go', input: { x: 1 } }])
-    expect(out.stopReason).toBe('tool_calls')
+    expect(out.stopReason).toBe('tool_use')
     expect(out.usage).toEqual({ total_tokens: 10 })
   })
   it('synthesizes toolu_ id when missing', () => {
@@ -165,7 +165,7 @@ describe('Gemini mappers', () => {
     expect(out.toolUses).toHaveLength(1)
     expect(out.toolUses[0].name).toBe('go')
     expect(out.toolUses[0].input).toEqual({ x: 1 })
-    expect(out.stopReason).toBe('STOP')
+    expect(out.stopReason).toBe('end_turn')
   })
 })
 

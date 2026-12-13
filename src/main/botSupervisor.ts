@@ -132,10 +132,9 @@ interface SummonControl {
  * 260810: module-level "is this character summoned right now" probe.
  *
  * Consumer: the chat-side MEMORY.md compactor (src/main/chat/memoryCompaction.ts).
- * It must never compact while the character's bot process is live, because the
- * forked bot runs its OWN compactor over the same MEMORY.md and the file lock
- * that serializes writers (src/bot/brain/storage/fileLock.js) is in-process
- * only — two processes compacting the same file at once could lose an entry.
+ * It avoids duplicate compaction model work while the bot's own compactor is
+ * live. Shared-memory transactions independently serialize commits across
+ * processes, including a bot summoned while a chat compaction is in flight.
  *
  * index.ts holds the supervisor instance in a closure, so the probe registers
  * here (createBotSupervisor assigns it) instead of threading a callback through

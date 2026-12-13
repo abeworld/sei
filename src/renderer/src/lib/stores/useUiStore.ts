@@ -48,7 +48,7 @@ export type View =
   // placeholder Discord-style voice-call surface. Both are normal in-app
   // surfaces (the IconRail stays visible, unlike the full-page entry flows).
   | { kind: 'chat'; characterId: string }
-  | { kind: 'voice-call'; characterId: string }
+  | { kind: 'voice-call'; characterId: string; buddyProfileId?: string }
   // 260727 Draw! — the sketch-guessing minigame. A full-page surface (rail
   // hidden) because it is deliberately its own visual world: a white page in
   // a handdrawn register, canvas beside chat, rather than the chat screen's

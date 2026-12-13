@@ -25,11 +25,13 @@ import './velopackBoot';
 // Windows NSIS -> Velopack migration: its early boot must run before the
 // single-instance lock below; see velopackMigration.ts.
 import { scheduleVelopackMigration } from './velopackMigration';
-import { app, BrowserWindow, net, session, systemPreferences } from 'electron';
+import { app, BrowserWindow, globalShortcut, net, session, systemPreferences } from 'electron';
+import { warmBuddyVoice, shutdownBuddyVoice } from './voice/buddyQwen';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeSplashWindow, createMainWindow, createSplashWindow } from './windowChrome';
 import { registerIpcHandlers, emitCreditsHardStop } from './ipc';
+import { createBuddyShortcuts } from './backseat/buddyShortcuts';
 import { registerFacepackIpc } from './facepack/facepackIpc';
 import { isAnalyticsActive, shutdownAnalytics, capture, captureAppQuit, noteSurface } from './analytics';
 import { reportOnboardingAbandoned } from './onboardingFunnel';
@@ -40,7 +42,7 @@ import { createMinecraftGameModule } from './games/minecraft';
 import { createDontStarveGameModule } from './games/dontstarve';
 import { createStardewGameModule } from './games/stardew';
 import type { GameId, WorldState, WorldStates } from '../shared/gameIpc';
-import { isCallActive, wasCallRecentlyActive, activeCallIds, clearAllCalls, liveCallsNow } from './voice/callState';
+import { isCallActive, wasCallRecentlyActive, activeCallIds, clearAllCalls, liveCallsNow, onCallsChanged } from './voice/callState';
 import { initCallOverlay, closeCallOverlay } from './callOverlay';
 import { trackScopedWrite, isAccountTeardownActive } from './profile/scopeBarrier';
 import { sessionEndProps, isSessionFailure, type SessionEndProps } from './sessionEnd';
@@ -136,6 +138,18 @@ const logger = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+let inspectPoe: (()=>boolean)|undefined;
+const buddyShortcuts = createBuddyShortcuts({
+  register: (key, callback) => globalShortcut.register(key, callback),
+  unregister: (key) => globalShortcut.unregister(key),
+  send: (action) => {
+    if(action==='inspect'&&inspectPoe?.())return;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IpcChannel.buddy.shortcut, action);
+  },
+  unavailable: (key) => console.warn(`[buddy] shortcut unavailable: ${key}`),
+});
+app.once('will-quit', () => buddyShortcuts.dispose());
+app.once('will-quit', shutdownBuddyVoice);
 // Startup splash (260728) — shown from whenReady, closed when the main window
 // first paints (or by the failsafe timer).
 let splashWindow: BrowserWindow | null = null;
@@ -555,6 +569,11 @@ function updateHomeNextStep(id: string, run: (memoryDir: string) => Promise<bool
  */
 async function startCallNextStep(id: string, connectedMs: number): Promise<void> {
   try {
+    // Voice and Backseat can finish in either order. The Ranger checkpoint
+    // owns this call, so do not feed it to the cross-game plan writer.
+    const endedAt=Date.now();
+    const { wasPoeCall }=await import('./backseat/backseatService');
+    if(wasPoeCall(id,endedAt-connectedMs,endedAt))return;
     const { readRecent } = await import('./chat/chatStore');
     const call = callDigestFromRows(await readRecent(id, 80), Date.now() - connectedMs - 30_000);
     await startPlayerEndNextStep({
@@ -1257,7 +1276,21 @@ async function bootstrap(): Promise<void> {
   // renderer captures stays in the renderer; only finished image grids and the
   // harvested clip cross to main.
   {
-    const { initBackseatService } = await import('./backseat/backseatService');
+    const { initBackseatService,inspectPoeShortcut } = await import('./backseat/backseatService');
+    inspectPoe=inspectPoeShortcut;
+    const { setBuddyActiveSink, buddyGet } = await import('./backseat/buddyService');
+    let watchingBuddy = false;
+    let shortcutGeneration = 0;
+    const refreshBuddyShortcuts = (): void => {
+      const generation = ++shortcutGeneration;
+      void Promise.all(activeCallIds().map(id => buddyGet(id))).then(configs => {
+        if (generation === shortcutGeneration) buddyShortcuts.setActive(watchingBuddy || configs.some(config => config.enabled));
+      }).catch(() => {
+        if (generation === shortcutGeneration) buddyShortcuts.setActive(watchingBuddy);
+      });
+    };
+    onCallsChanged(refreshBuddyShortcuts);
+    setBuddyActiveSink(active => { watchingBuddy = active; refreshBuddyShortcuts(); });
     // 260803: every push goes to the MAIN window, because there is no other
     // one. The always-on-top overlay is gone: sharing is a call feature now and
     // its capture runs in the main renderer, which already has
@@ -1575,11 +1608,13 @@ if (!gotLock) {
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
       mainWindow.focus();
     }
   });
 
   app.whenReady().then(() => {
+    warmBuddyVoice();
     // If a prior version's "Move to Applications" prompt moved us here from
     // ~/Downloads, trash the leftover copy now that we're running from
     // /Applications. The prompt itself was retired when the macOS download

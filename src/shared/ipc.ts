@@ -1,3 +1,4 @@
+import type { BuddyConfig, BuddyDiagnostics } from './buddyPolicy';
 /**
  * IPC contract between main, preload, and renderer.
  *
@@ -668,6 +669,16 @@ export interface VoiceTtsChunkPush {
   error?: string;
 }
 
+export type BuddySpeaker = 'Aiden' | 'Ryan' | 'Windows';
+export interface BuddyVoiceStatus {
+  speaker: BuddySpeaker;
+  state: 'warming' | 'ready' | 'windows' | 'unavailable';
+  reason?: string;
+  clips: number;
+  audioSeconds: number;
+  peakMiB: number;
+}
+
 /** One voice:tts-notice push (260908): local TTS spoke a line with a
  * SUBSTITUTE voice pack because the pack matching the line's language (the
  * conversation language, or the line's own script when it is predominantly
@@ -675,6 +686,7 @@ export interface VoiceTtsChunkPush {
  * notice naming the better-fitting download. Pack ids from
  * src/main/speech/packs.ts ('tts-en' | 'tts-zh'). */
 export type VoiceTtsNoticePush =
+  | { kind: 'poe-voice'; characterId: string; state: 'windows'|'restored'|'fallback-failed'; reason: string }
   | {
       kind: 'substitute-pack';
       characterId: string;
@@ -869,6 +881,7 @@ export interface CallOverlayState {
  * renderer-side SpokenLineContext (lib/voice/voiceBridge.ts) structurally.
  */
 export interface SpokenLineContext {
+  buddy?: { turnId: string; unsolicited: boolean; sessionId: string };
   /** The line of this same reply spoken immediately before this one. */
   prev?: string;
   /** Another line of this same reply is known to follow this one. */
@@ -1861,6 +1874,21 @@ export const ReportSubmitArgsSchema = z.object({
  * with `api: RendererApi`. Main registers ipcMain.handle for every request/response method.
  */
 export interface RendererApi {
+  onBuddyConfig(cb: (characterId: string, config: BuddyConfig) => void): Unsubscribe;
+  onBuddyShortcut(cb: (action: 'focus' | 'inspect' | 'talk' | 'region') => void): Unsubscribe;
+  knowledgeRestoreCompaction(characterId: string): Promise<void>;
+  poeTracking(characterId:string,sessionId:string,enable:boolean):Promise<boolean>;
+  readonly buddyLauncher?: boolean;
+  readonly buddyLocalVoice?: boolean;
+  buddyVoiceStatus?(speaker?: BuddySpeaker): Promise<BuddyVoiceStatus>;
+  buddyGet(characterId: string): Promise<BuddyConfig>;
+  buddySet(characterId: string, config: BuddyConfig): Promise<BuddyConfig>;
+  buddyFocus(characterId: string, focus: boolean): Promise<void>;
+  buddyClearDiagnostics(characterId: string): Promise<void>;
+  buddyDiagnostics(characterId: string): Promise<BuddyDiagnostics>;
+  buddyFeedback(characterId: string, verdict: 'useful' | 'annoying' | 'wrong'): Promise<void>;
+  buddyDelivery(characterId: string, turnId: string, state: import('./buddyPolicy').BuddyDelivery): Promise<void>;
+
   // Bot supervision (request/response with timeouts — main enforces).
   // `stop(id)` stops one summoned character; `stop()` (no id) stops every
   // active session (used by sign-out / account-swap teardown).
@@ -2344,8 +2372,8 @@ export interface RendererApi {
   backseatTick(tick: BackseatTick): Promise<BackseatTickOutcome | undefined>;
   /** macOS only: start the bundled system-audio tap; PCM arrives on
    *  onBackseatPcm. Null when the tap cannot run on this machine. */
-  backseatAudioStart(): Promise<{ sampleRate: number; channels: number } | null>;
-  backseatAudioStop(): Promise<void>;
+  backseatAudioStart(): Promise<{ sampleRate: number; channels: number; leaseId?: string } | null>;
+  backseatAudioStop(leaseId?: string): Promise<void>;
   /** One short line naming what is on the shared surface right now (260804):
    *  the window's current title, or for a whole-screen share the title of
    *  whatever is frontmost. Null when it cannot be read. */
@@ -2425,8 +2453,8 @@ export interface RendererApi {
 
   // --- Voice calls (260705) ---
   /**
-   * Synthesize a companion's spoken line in its assigned ElevenLabs voice.
-   * Resolves to encoded audio bytes (audio/mpeg) for renderer playback. Main
+   * Synthesize a companion's spoken line in its assigned voice.
+   * Resolves to audio bytes (MPEG or WAV), or null for a retired PoE line. Main
    * resolves the character's voice (metadata.voiceId, with a deterministic
    * fallback assignment for pre-voice characters) and routes through the Sei
    * proxy with the Supabase JWT — the ElevenLabs key never reaches the client.
@@ -2434,7 +2462,7 @@ export interface RendererApi {
    * VOICE_RATE_LIMITED (daily voice allowance), VOICE_NOT_CONFIGURED,
    * VOICE_TTS_FAILED.
    */
-  voiceTts(args: { characterId: string; text: string; more?: boolean; prev?: string }): Promise<ArrayBuffer>;
+  voiceTts(args: { characterId: string; text: string; more?: boolean; prev?: string; poePart?: string; poeStream?: boolean }): Promise<ArrayBuffer | null>;
   /**
    * Streaming variant (260705): main starts the same synthesis but resolves
    * as soon as the upstream responds, with a stream id; the audio then
@@ -3585,6 +3613,7 @@ export const IpcChannel = {
     update: 'knowledge:update',
     delete: 'knowledge:delete',
     compact: 'knowledge:compact',
+    restoreCompaction: 'knowledge:restore-compaction',
   },
   config: {
     get: 'config:get',
@@ -3683,6 +3712,7 @@ export const IpcChannel = {
   // Protocol details in src/shared/backseatIpc.ts. `tick`, `gate` and
   // `saveClip` all flow renderer -> main because the renderer owns capture and
   // main owns every model call.
+  buddy: { poeTracking:'buddy:poeTracking', get: 'buddy:get', set: 'buddy:set', focus: 'buddy:focus', diagnostics: 'buddy:diagnostics', feedback: 'buddy:feedback', delivery: 'buddy:delivery', shortcut: 'buddy:shortcut', config: 'buddy:config', clear: 'buddy:clear' },
   backseat: {
     sources: 'backseat:sources',
     start: 'backseat:start',
@@ -3761,6 +3791,7 @@ export const IpcChannel = {
     ttsChunk: 'voice:tts-chunk',
     /** Push (main → renderer): VoiceTtsNoticePush — local TTS substitute-pack notice (260908). */
     ttsNotice: 'voice:tts-notice',
+    buddyVoice: 'voice:buddy-local',
     /** Invoke: cloud STT for one call utterance ({pcm, language?} → {text} | {unavailable}). */
     stt: 'voice:stt',
     /** Invoke: prewarm the voice upstream connection (fired at mic speech open). */

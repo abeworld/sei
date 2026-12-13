@@ -4,6 +4,27 @@
 
 import { randomUUID } from 'crypto'
 
+// Every provider returns the same terminal outcomes. In particular, callers
+// must be able to reject a partial memory rewrite without knowing the wire API.
+export function normalizeOpenAIStopReason(reason) {
+  if (reason === 'length') return 'max_tokens'
+  if (reason === 'stop') return 'end_turn'
+  if (reason === 'tool_calls' || reason === 'function_call') return 'tool_use'
+  return reason ?? null
+}
+
+export function normalizeGeminiStopReason(reason) {
+  if (reason === 'MAX_TOKENS') return 'max_tokens'
+  if (reason === 'STOP') return 'end_turn'
+  return reason ?? null
+}
+
+export function normalizeOllamaStopReason(reason) {
+  if (reason === 'length') return 'max_tokens'
+  if (reason === 'stop') return 'end_turn'
+  return reason ?? null
+}
+
 // ─── Anthropic system blocks → flat system string ──────────────────────
 // systemBlocks: [{type:'text', text, cache_control?}]
 export function flattenSystemBlocks(systemBlocks) {
@@ -189,7 +210,7 @@ export function openAIResponseToAnthropic(resp) {
     text,
     content: undefined,
     usage: resp?.usage,
-    stopReason: choice?.finish_reason ?? 'end_turn',
+    stopReason: normalizeOpenAIStopReason(choice?.finish_reason),
   }
 }
 
@@ -312,6 +333,6 @@ export function geminiResponseToAnthropic(resp) {
     text,
     content: undefined,
     usage: resp?.usageMetadata,
-    stopReason: cand?.finishReason ?? 'STOP',
+    stopReason: normalizeGeminiStopReason(cand?.finishReason),
   }
 }

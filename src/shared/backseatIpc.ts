@@ -571,7 +571,32 @@ export function staleLineVerdict(ageMs: number, sceneDelta: number | null): bool
  * and the companion needs to know it is looking at the moment they reacted to
  * rather than the moment they stopped speaking.
  */
+export interface BackseatDetailTile {
+  dataUrl: string; capturedAt: number; width: number; height: number;
+  /** Crop origin in the source frame, not in the resized overview. */
+  x: number; y: number;
+}
+export interface BackseatDetail {
+  /** Explicit local inspection snapshot rather than a newly sampled live frame. */
+  frozen?: boolean;
+  dataUrl: string; capturedAt: number; width: number; height: number;
+  sourceWidth?: number; sourceHeight?: number;
+  /** At most four native-resolution crops; current direct visual questions only. */
+  tiles?: BackseatDetailTile[];
+}
+
 export interface BackseatTick {
+  /** Owning main-process share. A late tick from a replaced capture is rejected. */
+  sessionId?: string;
+  /** Explicit text follow-up: do not attach images or shared game audio. */
+  conversationOnly?: boolean;
+  fromSpeech?: boolean;
+  speechTiming?: { micMs:number; sttMs:number };
+  /** Explicit region inspection waits for the result; normal capture ticks stay nonblocking. */
+  awaitOutcome?: boolean;
+  captureUnavailable?: boolean;
+  /** On-demand source-detail views; never part of automatic observations. */
+  detail?: { referent?: BackseatDetail; current?: BackseatDetail };
   characterId: string;
   kind: BackseatTickKind;
   grid: string;
@@ -634,6 +659,8 @@ export interface BackseatTick {
 /** A line in the overlay's mini chat: the companion's, or the player's own. */
 export interface BackseatLine {
   id: string;
+  /** Groups the parts of a single PoE reply, including unsolicited reminders. */
+  turnTag?: string;
   text: string;
   at: number;
   /** Set when this is the player's own typed line. Absent = the companion. */
@@ -643,6 +670,7 @@ export interface BackseatLine {
 }
 
 export interface BackseatState {
+  sessionId?: string;
   characterId: string;
   phase: BackseatPhase;
   mode: BackseatMode;

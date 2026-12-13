@@ -31,10 +31,13 @@
  * on a version-1 store (imported before the rename existed) so early imports
  * heal in place.
  */
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { paths } from '../paths';
+import { assertProfileOperationCurrent, withProfileOperation } from '../profile/scopedOperation';
+import { atomicWrite } from '../../bot/brain/storage/atomicWrite.js';
 import type {
   AvatarEmotion,
   AvatarManifest,
@@ -58,10 +61,11 @@ export const MANIFEST_VERSION = 2;
 /* Per-character write serialization (chain lock, knowledgeStore pattern). */
 const locks = new Map<string, Promise<unknown>>();
 function withLock<T>(characterId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(characterId) ?? Promise.resolve();
+  const key = paths.avatarsDir(characterId);
+  const prev = locks.get(key) ?? Promise.resolve();
   const next = prev.then(fn, fn);
   locks.set(
-    characterId,
+    key,
     next.catch(() => undefined),
   );
   return next;
@@ -314,14 +318,52 @@ async function replaceStore(
   manifest: AvatarManifest,
 ): Promise<AvatarManifest> {
   const dir = paths.avatarsDir(characterId);
-  await rm(dir, { recursive: true, force: true });
-  for (const [rel, f] of byRel) {
-    const target = path.join(dir, ...safe(rel).split('/'));
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, f.bytes);
+  const previous = `${dir}.previous`;
+  await mkdir(path.dirname(dir), { recursive: true });
+  await recoverPreviousAvatar(dir);
+  const staging = await mkdtemp(path.join(path.dirname(dir), `.${path.basename(dir)}.staging-`));
+  let movedPrevious = false;
+  let committed = false;
+  try {
+    for (const [rel, f] of byRel) {
+      assertProfileOperationCurrent();
+      const target = path.join(staging, ...safe(rel).split('/'));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, f.bytes);
+    }
+    await writeFile(path.join(staging, MANIFEST_NAME), JSON.stringify(manifest, null, 2), 'utf8');
+    assertProfileOperationCurrent();
+    await rm(previous, { recursive: true, force: true });
+    try {
+      await rename(dir, previous);
+      movedPrevious = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    assertProfileOperationCurrent();
+    await rename(staging, dir);
+    committed = true;
+  } catch (err) {
+    if (movedPrevious) await rename(previous, dir);
+    throw err;
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (committed) await rm(previous, { recursive: true, force: true }).catch(() => {});
   }
-  await writeFile(path.join(dir, MANIFEST_NAME), JSON.stringify(manifest, null, 2), 'utf8');
   return manifest;
+}
+
+/** The complete previous tree survives a crash between the two swap renames. */
+async function recoverPreviousAvatar(dir: string): Promise<void> {
+  try {
+    await stat(dir);
+    return;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  await rename(`${dir}.previous`, dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT') throw err;
+  });
 }
 
 /**
@@ -533,27 +575,45 @@ async function normalizeAndWrite(
  * is only replaced after the zip parsed and validated).
  */
 export async function importAvatarZip(characterId: string, zip: Buffer): Promise<AvatarManifest> {
-  if (zip.byteLength > AVATAR_ZIP_MAX_BYTES) {
-    throw new Error(`avatar zip too large (${zip.byteLength} bytes)`);
-  }
-  const archive = await JSZip.loadAsync(zip, { decodeFileName: decodeZipName });
+  return withProfileOperation(async ({ signal, assertCurrent }) => {
+    if (zip.byteLength > AVATAR_ZIP_MAX_BYTES) {
+      throw new Error(`avatar zip too large (${zip.byteLength} bytes)`);
+    }
+    const archive = await JSZip.loadAsync(zip, { decodeFileName: decodeZipName });
 
-  // ── Extract into memory, sanitized + capped ─────────────────────────────
-  const files: ExtractedFile[] = [];
-  let total = 0;
-  for (const entry of Object.values(archive.files)) {
-    if (entry.dir) continue;
-    const rel = sanitizeEntryPath(entry.name);
-    if (!rel || isJunkEntry(rel)) continue;
-    const bytes = Buffer.from(await entry.async('uint8array'));
-    total += bytes.byteLength;
-    if (total > AVATAR_EXTRACTED_MAX_BYTES) throw new Error('avatar zip expands too large');
-    files.push({ rel, bytes });
-    if (files.length > AVATAR_MAX_ENTRIES) throw new Error('avatar zip has too many files');
-  }
-  if (files.length === 0) throw new Error('avatar zip is empty');
+    // ── Extract into memory, sanitized + capped ─────────────────────────────
+    const files: ExtractedFile[] = [];
+    let total = 0;
+    for (const entry of Object.values(archive.files)) {
+      if (entry.dir) continue;
+      const rel = sanitizeEntryPath(entry.name);
+      if (!rel || isJunkEntry(rel)) continue;
+      assertCurrent();
+      if (files.length >= AVATAR_MAX_ENTRIES) throw new Error('avatar zip has too many files');
+      // JSZip uses readable-stream v2, whose streams have no async iterator.
+      const stream = new Readable({ read() {} }).wrap(entry.nodeStream());
+      const abort = () => stream.destroy(signal.reason instanceof Error ? signal.reason : new Error('avatar import cancelled'));
+      signal.addEventListener('abort', abort, { once: true });
+      const chunks: Buffer[] = [];
+      try {
+        for await (const chunk of stream) {
+          assertCurrent();
+          const bytes = Buffer.from(chunk);
+          total += bytes.byteLength;
+          if (total > AVATAR_EXTRACTED_MAX_BYTES) throw new Error('avatar zip expands too large');
+          chunks.push(bytes);
+        }
+      } finally {
+        signal.removeEventListener('abort', abort);
+        stream.destroy();
+      }
+      const bytes = Buffer.concat(chunks);
+      files.push({ rel, bytes });
+    }
+    if (files.length === 0) throw new Error('avatar zip is empty');
 
-  return withLock(characterId, () => normalizeAndWrite(characterId, files));
+    return withLock(characterId, () => normalizeAndWrite(characterId, files));
+  });
 }
 
 /** Read the stored avatar tree back as ExtractedFiles (manifest excluded). */
@@ -579,8 +639,13 @@ async function readStoredFiles(characterId: string): Promise<ExtractedFile[]> {
  * version 2 the first time anything asks for it.
  */
 export async function getAvatarManifest(characterId: string): Promise<AvatarManifest | null> {
+  return withProfileOperation(() => withLock(characterId, () => getAvatarManifestInScope(characterId)));
+}
+
+async function getAvatarManifestInScope(characterId: string): Promise<AvatarManifest | null> {
   let parsed: AvatarManifest;
   try {
+    await recoverPreviousAvatar(paths.avatarsDir(characterId));
     const raw = await readFile(path.join(paths.avatarsDir(characterId), MANIFEST_NAME), 'utf8');
     parsed = JSON.parse(raw) as AvatarManifest;
   } catch {
@@ -590,9 +655,7 @@ export async function getAvatarManifest(characterId: string): Promise<AvatarMani
   if (parsed.version === MANIFEST_VERSION) return parsed;
   if (parsed.version !== 1) return null;
   try {
-    return await withLock(characterId, async () =>
-      normalizeAndWrite(characterId, await readStoredFiles(characterId), parsed.accessories),
-    );
+    return await normalizeAndWrite(characterId, await readStoredFiles(characterId), parsed.accessories);
   } catch {
     // A store too broken to renormalize is a store that cannot render either.
     return null;
@@ -610,30 +673,33 @@ export async function setAvatarAccessory(
   name: string,
   on: boolean,
 ): Promise<AvatarManifest | null> {
-  const manifest = await getAvatarManifest(characterId);
-  if (!manifest) return null;
-  if (!manifest.expressions.some((e) => e.name === name)) return manifest;
-  return withLock(characterId, async () => {
+  return withProfileOperation(({ assertCurrent }) => withLock(characterId, async () => {
+    const manifest = await getAvatarManifestInScope(characterId);
+    if (!manifest) return null;
+    if (!manifest.expressions.some((e) => e.name === name)) return manifest;
+    assertCurrent();
     const accessories = { ...(manifest.accessories ?? {}) };
     if (on) accessories[name] = true;
     else delete accessories[name];
     const next: AvatarManifest = { ...manifest };
     if (Object.keys(accessories).length > 0) next.accessories = accessories;
     else delete next.accessories;
-    await writeFile(
+    await atomicWrite(
       path.join(paths.avatarsDir(characterId), MANIFEST_NAME),
       JSON.stringify(next, null, 2),
-      'utf8',
     );
     return next;
-  });
+  }));
 }
 
 /** Delete the character's imported avatar. Idempotent. */
 export async function removeAvatar(characterId: string): Promise<void> {
-  return withLock(characterId, async () => {
-    await rm(paths.avatarsDir(characterId), { recursive: true, force: true });
-  });
+  return withProfileOperation(({ assertCurrent }) => withLock(characterId, async () => {
+    assertCurrent();
+    const dir = paths.avatarsDir(characterId);
+    await rm(dir, { recursive: true, force: true });
+    await rm(`${dir}.previous`, { recursive: true, force: true });
+  }));
 }
 
 /**
@@ -641,6 +707,10 @@ export async function removeAvatar(characterId: string): Promise<void> {
  * avatar dir except the manifest, as posix-relative paths + bytes.
  */
 export async function readAvatarModelFiles(characterId: string): Promise<AvatarModelFile[]> {
+  return withProfileOperation(() => withLock(characterId, () => readAvatarModelFilesInScope(characterId)));
+}
+
+async function readAvatarModelFilesInScope(characterId: string): Promise<AvatarModelFile[]> {
   const dir = paths.avatarsDir(characterId);
   const out: AvatarModelFile[] = [];
   async function walk(sub: string): Promise<void> {
@@ -656,6 +726,7 @@ export async function readAvatarModelFiles(characterId: string): Promise<AvatarM
     }
   }
   try {
+    await recoverPreviousAvatar(dir);
     await walk('');
   } catch {
     return [];

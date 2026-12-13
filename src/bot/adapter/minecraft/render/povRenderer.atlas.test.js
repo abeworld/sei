@@ -17,7 +17,8 @@
 // Test-harness notes:
 //   - povRenderer resolves node-canvas-webgl (native gl/canvas, built for the
 //     Electron ABI) and prismarine-viewer through createRequire, which vi.mock
-//     cannot intercept. We patch Module._load for exactly those two specifiers
+//     cannot intercept. We patch Module._load for the viewer, canvas and the
+//     viewer's entity renderer (which itself requires native canvas)
 //     before importing the module under test, and restore it afterwards.
 //   - povRenderer only builds `global.THREE` from prismarine-viewer's tree when
 //     it is unset, so seeding a stub first keeps the real three (and its real
@@ -75,6 +76,7 @@ class FakeWorldView {
 const stubs = {
   'node-canvas-webgl/lib': { createCanvas: () => (canvas = makeCanvas()), loadImage: async () => ({}) },
   'prismarine-viewer/viewer': { Viewer: FakeViewer, WorldView: FakeWorldView },
+  './viewer/lib/entities': { Entities: class { update () {} } },
 }
 
 let realLoad
