@@ -52,9 +52,13 @@ try {
   const preloadPath = path.join(dir, 'preload.cjs');
   await build({ entryPoints: ['src/preload/index.ts'], outfile: preloadPath, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22', logLevel: 'error' });
   const main = path.join(dir, 'main.cjs');
+  const logFile=path.join(dir,'Client.txt');
+  const zoneEvent=zone=>'2026/12/13 09:00:00 12345 abc123 [DEBUG Client '+process.pid+'] Generating level 10 area "'+zone+'" with seed 123456\r\n';
+  await writeFile(logFile,zoneEvent('G1_11'));
   await build({ entryPoints: ['scripts/buddy-e2e-main.ts'], outfile: main, bundle: true, platform: 'node', format: 'cjs', packages: 'external', external: ['electron'], target: 'node22', logLevel: 'error',
     banner: { js: `module.paths.unshift(${JSON.stringify(path.join(root, 'node_modules'))});process.on('uncaughtException',error=>{console.error(error);process.exit(1)});` },
     plugins: [{ name: 'local-chatgpt-provider', setup(b) {
+      b.onLoad({filter:/poe2Inspection\.ts$/},()=>({contents:`export const inspectPoeWindow=async()=>{throw Error('Unexpected image request')};export const runningPoeClient=async()=>({file:${JSON.stringify(logFile)},pid:${process.pid},started:'2026/12/13 08:00:00'});`,loader:'js'}));
       b.onResolve({ filter: /llm$/ }, args => path.resolve(path.dirname(args.importer), args.path) === path.join(root, 'src/main/llm') ? { path: 'e2e-llm', namespace: 'e2e' } : undefined);
       b.onLoad({ filter: /^e2e-llm$/, namespace: 'e2e' }, () => ({ contents: `export const activeLlmVision=async()=> 'yes';export const buildLlmProvider=async options=>globalThis.__buddyE2eCreateProvider(options);export const providerTimeoutMs=(_provider,ms)=>ms;export const resolveChatgptModel=async()=>({model:'gpt-e2e',vision:'yes',reasoningEffort:'low'});`, loader: 'js' }));
       b.onResolve({ filter: /(?:lazyAnalytics|analytics)$/ }, args => args.importer.includes(path.join('src', 'main')) ? { path: 'e2e-analytics', namespace: 'e2e' } : undefined);
@@ -98,7 +102,10 @@ try {
   await page.waitForFunction(() => {
     const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.version==='3.3.5a (build 12340)';
   });
+  responses.push({text:'I will remember your Hunter level.'});
   await page.evaluate(() => window.e2e.request("I'm a Hunter. I'm level 22.", {conversationOnly:true}));
+  // An answer beginning during split speech intentionally clears the unfinished question.
+  await waitForSpoken('remember your Hunter level');
   responses.push({hold:true,text:'The incomplete question must not be spoken.'});
   const splitAt=requests.length;
   await page.evaluate(() => window.e2e.recognize('do you think I should use what spell should I use to'));
@@ -199,6 +206,54 @@ try {
   await page.waitForFunction(() => window.e2e.backseat.getState().sharingFor === null);
   assert.equal(await page.evaluate(() => window.e2e.capture()), null);
   assert.ok((await page.evaluate(() => window.e2e.mediaState())).every(state => state === 'ended'));
+  await page.getByRole('button',{name:'Return to call',exact:true}).click();
+  const streamCount=await page.evaluate(()=>window.e2e.mediaState().length);
+  await page.getByRole('button',{name:'PoE 2 · Ice Shot / Snipe Ranger',exact:true}).click();
+  const trackZone=page.getByRole('checkbox',{name:/Track my zone automatically/});
+  assert.equal(await trackZone.isChecked(),true);
+  await page.getByRole('button',{name:'Start PoE 2',exact:true}).click();
+  await page.waitForFunction(()=>!!window.e2e.backseat.getState().poeSession);
+  assert.equal(await page.evaluate(()=>window.e2e.capture()),null);
+  await page.getByText('Act 1 · Hunting Grounds',{exact:false}).first().waitFor({timeout:8000});
+  await writeFile(logFile,zoneEvent('G1_13_1'),{flag:'a'});
+  await page.getByText('Act 1 · Ogham Farmlands',{exact:false}).first().waitFor({timeout:8000});
+  check('PoE session reads current zone at startup and follows a new area without a screenshot');
+  await page.getByText('Import and compare · Path of Building 2',{exact:true}).click();
+  const xml='<PathOfBuilding2><Build className="Ranger" level="26" mainSocketGroup="1"><PlayerStat stat="Life" value="900"/></Build><Skills activeSkillSet="2"><SkillSet id="1"><Skill><Gem nameSpec="Decoy"/></Skill></SkillSet><SkillSet id="2"><Skill><Gem nameSpec="Lightning Arrow" level="7"/></Skill></SkillSet></Skills><Items activeItemSet="1"><Item id="2">Test Bow</Item><ItemSet id="1"><Slot name="Weapon 1" itemId="2"/></ItemSet></Items><Tree activeSpec="1"><Spec nodes="30,3987" treeVersion="1_0"/></Tree></PathOfBuilding2>';
+  const {deflateSync}=await import('node:zlib');
+  await page.getByPlaceholder('PoB 2 code or XML').fill(deflateSync(xml).toString('base64url'));
+  await page.getByRole('button',{name:'Import code',exact:true}).click();
+  await page.getByText('Baseline',{exact:true}).waitFor();
+  await page.getByLabel('Import role').selectOption('candidate');
+  await page.getByPlaceholder('PoB 2 code or XML').fill(xml.replace('900','810'));
+  await page.getByRole('button',{name:'Import code',exact:true}).click();
+  await page.getByRole('cell',{name:'-90',exact:true}).waitFor();
+  responses.push({text:'Keep your lightning setup until the ice package is ready.'});
+  const poeAt=requests.length;
+  await page.evaluate(()=>window.e2e.recognize('Does this support work with my main skill?'));
+  await waitForSpoken('Keep your lightning setup');
+  const poe=JSON.stringify(requests[poeAt].body);
+  assert.match(poe,/reportedZone.{1,12}Ogham Farmlands/);
+  assert.doesNotMatch(poe,/Client\.txt|with seed 123456/);
+  assert.match(poe,/Lightning Arrow 7/);
+  assert.match(poe,/Test Bow/);
+  assert.match(poe,/Gathering Winds/);
+  assert.match(poe,/GuyThatDies/);
+  assert.match(poe,/tier 5/);
+  assert.doesNotMatch(poe,/Decoy|input_image|Steady Shot/);
+  assert.equal(requests[poeAt].body.model,'gpt-e2e-deep');
+  assert.equal(await page.evaluate(()=>window.e2e.mediaState().length),streamCount);
+  check('PoE voice, real compressed and XML imports, comparison and Ranger context without a capture stream');
+  const journalAt=requests.length;
+  await page.evaluate(()=>window.e2e.recognize('Note dans mon journal, garder le prochain arc.'));
+  await waitForSpoken('Ajouté au journal');
+  assert.equal(requests.length,journalAt);
+  await page.getByRole('button',{name:'End PoE 2 session',exact:true}).click();
+  await page.waitForFunction(()=>window.e2e.backseat.getState().sharingFor===null);
+  await page.evaluate(async()=>{const e=window.e2e;await e.buddy.getState().load(e.id);});
+  await page.waitForFunction(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.poe2?.journal.includes('garder le prochain arc');});
+  check('French journal dictation persists on the selected character without a model request');
+  await page.waitForFunction(()=>window.e2e.backseat.getState().sharingFor===null);
   await page.getByRole('button', { name: 'End call', exact: true }).click();
   await page.waitForFunction(() => window.e2e.voice.getState().status === 'idle');
   check('share and call teardown release capture and reject further visual work');

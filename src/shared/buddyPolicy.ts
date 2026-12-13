@@ -1,7 +1,9 @@
+import { PoeSchema, poeProfile } from './poe2';
 import { z } from "zod";
 import { lookupBuddyReferences, formatBuddyReferences } from "./buddyReferences";
 import type {BuddyActivity} from './buddyActivity';
 export const BuddyProfileSchema = z.object({
+  poe2: PoeSchema.optional(),
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
   title: z.string().max(100),
   version: z.string().max(80).default(""),
@@ -48,6 +50,8 @@ export interface BuddyResearch {
   sources: Array<{title:string;url:string;read:boolean}>;
 }
 export interface BuddyDiagnostics {
+  poeArea?: {state:'waiting'|'tracking'|'error';zone?:string;act?:number};
+  inspection?: 'capturing'|'ready'|'failed';
   activity?: BuddyActivity;
   research?: BuddyResearch;
   sessionId: string | null;
@@ -173,7 +177,8 @@ export function buddyAdmission(
   // Ordinary idle conversation still requires a recent invitation. A jolt is
   // only a candidate: the model can remain silent, and every attempt consumes
   // the same cadence/request/exposure budgets below.
-  if (kind !== "start" && !event && now > s.invitedUntil)
+  const reminders = kind === 'poe-reminder' && poeProfile(c)?.poe2?.reminders;
+  if (kind !== "start" && !event && (!reminders || reminders === 'off') && now > s.invitedUntil)
     return "unknown availability; invite chat";
   if (s.pending) return "awaiting playback";
   const interval =

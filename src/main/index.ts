@@ -137,10 +137,12 @@ const logger = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+let inspectPoe: (()=>boolean)|undefined;
 const buddyShortcuts = createBuddyShortcuts({
   register: (key, callback) => globalShortcut.register(key, callback),
   unregister: (key) => globalShortcut.unregister(key),
   send: (action) => {
+    if(action==='inspect'&&inspectPoe?.())return;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IpcChannel.buddy.shortcut, action);
   },
   unavailable: (key) => console.warn(`[buddy] shortcut unavailable: ${key}`),
@@ -1267,7 +1269,8 @@ async function bootstrap(): Promise<void> {
   // renderer captures stays in the renderer; only finished image grids and the
   // harvested clip cross to main.
   {
-    const { initBackseatService } = await import('./backseat/backseatService');
+    const { initBackseatService,inspectPoeShortcut } = await import('./backseat/backseatService');
+    inspectPoe=inspectPoeShortcut;
     const { setBuddyActiveSink, buddyGet } = await import('./backseat/buddyService');
     let watchingBuddy = false;
     let shortcutGeneration = 0;

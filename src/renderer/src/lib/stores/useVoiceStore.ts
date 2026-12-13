@@ -48,7 +48,7 @@ import { useDataStore } from './useDataStore';
 // 260804: the director has to know whether the companion it is about to give a
 // turn to is already running one with the screen attached. One-way — the
 // backseat store knows nothing about calls.
-import { useBackseatStore, backseatCapture } from './useBackseatStore';
+import { askPoe, useBackseatStore, backseatCapture } from './useBackseatStore';
 import { backseatReasonForCallEnd, type CallEndReason } from '@shared/callEndReasons';
 import { createStaleGate } from '../backseat/staleGate';
 import { voicePitchRate } from '@shared/voicePitch';
@@ -907,7 +907,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const reportBuddy=(state:'started'|'completed'|'interrupted'|'discarded')=>{if(buddy)void sei.buddyDelivery(characterId,buddy.turnId,state).catch(()=>{});};
     const onStarted=()=>{buddyStarted=true;reportBuddy('started');};
     const buddyCapture=backseatCapture(), buddyProfile=buddyContextKey(useBuddyStore.getState().configs[characterId]);
-    const buddyBlocked=()=>{if(buddy&&(backseatCapture()!==buddyCapture||buddyContextKey(useBuddyStore.getState().configs[characterId])!==buddyProfile||!get().participants.includes(characterId)))return true;const c=useBuddyStore.getState().configs[characterId];return !!buddy?.unsolicited&&(!c?.enabled||c.focus||c.sociability==='quiet'||get().userSpeaking);};
+    const poeSession=useBackseatStore.getState().poeSession;
+    const buddyBlocked=()=>{
+      if(buddy&&poeSession&&useBackseatStore.getState().poeSession!==poeSession)return true;
+      const c=useBuddyStore.getState().configs[characterId];
+      if(buddy&&(backseatCapture()!==buddyCapture||buddyContextKey(c)!==buddyProfile||!get().participants.includes(characterId)))return true;
+      return !!buddy?.unsolicited&&(!c?.enabled||c.focus||c.sociability==='quiet'||get().userSpeaking);
+    };
     const dropAtPlayhead=()=>buddyBlocked()||!!stale?.('playhead');
     if(buddyBlocked()){reportBuddy('discarded');settleTts();return;}
     const onDone=(completed:boolean):void=>{
@@ -1519,10 +1525,17 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // Keep raw STT in lastHeard for explicit correction, while the shared turn
     // can recover a question split by a natural pause. Barge-in deliberately
     // preserves this carry until the continuation arrives or audio begins.
-    const sharedText = capture && sharingFor && buddyConfig?.enabled && !corrected
-      ? speechContinuation.admit(text, { call: session, characterId: sharingFor, capture, profile: buddyContextKey(buddyConfig) }, Date.now())
+    const speechOwner=capture??(useBackseatStore.getState().poeSession?useBackseatStore:null);
+    const sharedText = speechOwner && sharingFor && buddyConfig?.enabled && !corrected
+      ? speechContinuation.admit(text, { call: session, characterId: sharingFor, capture:speechOwner, profile: buddyContextKey(buddyConfig) }, Date.now())
       : (speechContinuation.clear(), text);
     for (const id of parts) {
+      if(id===sharingFor&&useBackseatStore.getState().poeSession){
+        if(parts.length===1)armTurnCapture(mySeq,id,0);
+        else speakerOriginSeq.set(id,mySeq);
+        void askPoe(id,sharedText).catch(error=>useBuddyStore.setState({error:String(error)}));
+        continue;
+      }
       if (capture && id === sharingFor) {
         // Date the dispatch the way armTurnCapture would, so the reply arriving
         // later through onCompanionText resolves to THIS turn rather than being

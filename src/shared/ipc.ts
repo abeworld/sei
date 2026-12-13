@@ -1866,6 +1866,7 @@ export interface RendererApi {
   onBuddyConfig(cb: (characterId: string, config: BuddyConfig) => void): Unsubscribe;
   onBuddyShortcut(cb: (action: 'focus' | 'inspect' | 'talk' | 'region') => void): Unsubscribe;
   knowledgeRestoreCompaction(characterId: string): Promise<void>;
+  poeTracking(characterId:string,sessionId:string,enable:boolean):Promise<boolean>;
   buddyGet(characterId: string): Promise<BuddyConfig>;
   buddySet(characterId: string, config: BuddyConfig): Promise<BuddyConfig>;
   buddyFocus(characterId: string, focus: boolean): Promise<void>;
@@ -3697,7 +3698,7 @@ export const IpcChannel = {
   // Protocol details in src/shared/backseatIpc.ts. `tick`, `gate` and
   // `saveClip` all flow renderer -> main because the renderer owns capture and
   // main owns every model call.
-  buddy: { get: 'buddy:get', set: 'buddy:set', focus: 'buddy:focus', diagnostics: 'buddy:diagnostics', feedback: 'buddy:feedback', delivery: 'buddy:delivery', shortcut: 'buddy:shortcut', config: 'buddy:config', clear: 'buddy:clear' },
+  buddy: { poeTracking:'buddy:poeTracking', get: 'buddy:get', set: 'buddy:set', focus: 'buddy:focus', diagnostics: 'buddy:diagnostics', feedback: 'buddy:feedback', delivery: 'buddy:delivery', shortcut: 'buddy:shortcut', config: 'buddy:config', clear: 'buddy:clear' },
   backseat: {
     sources: 'backseat:sources',
     start: 'backseat:start',

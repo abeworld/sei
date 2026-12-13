@@ -16,8 +16,8 @@ export interface BuddyConversation {
 export const newBuddyConversation=():BuddyConversation=>({facts:{}});
 export const BUDDY_DEATH_REVIEW_TTL_MS=5*60_000;
 const normalize=(text:string)=>text.toLowerCase().replace(/[’‘]/g,"'").trim();
-const classes='druid|mage|hunter|warrior|rogue|priest|paladin|shaman|warlock|death knight|monk|demon hunter|evoker|wizard|ranger|fighter|sorcerer|bard';
-const ownClass=new RegExp(`\\b(?:i(?:'m| am) (?:actually |currently |now |playing |a |an |my )*|my class is )(${classes})\\b`,'i');
+const classes='druid|mage|hunter|warrior|rogue|priest|paladin|shaman|warlock|death knight|monk|demon hunter|evoker|wizard|ranger|fighter|sorceress|sorcerer|witch|mercenary|huntress|marauder|duelist|shadow|templar|bard';
+const ownClass=new RegExp(`\\b(?:i(?:'m| am) (?:actually |currently |now |playing |a |an |my |level \\d+ )*|my class is )(${classes})\\b`,'i');
 const version=/\b(3\.3\.5a?|wrath of the lich king|wotlk|classic era|the burning crusade|tbc|retail)\b/i;
 const editionFamily=(value:string)=>/wrath|wotlk|3\.3\.5/i.test(value)?'wrath':/burning crusade|\btbc\b/i.test(value)?'tbc':/classic era/i.test(value)?'era':/retail/i.test(value)?'retail':null;
 
@@ -83,7 +83,7 @@ export function updateBuddyFacts(state:BuddyConversation,text:string,now:number)
     }
     const game=q.match(/\b(?:i(?:'m| am) playing|the game is|we(?:'re| are) playing)\s+(?:on )?(world of warcraft|wow|[a-z][a-z0-9 :'-]{1,75})/i);
     const gameName=game?.[1]?.split(/\s+(?:version|at level|and i|with|now|3\.\d)/)[0].trim();
-    const isClass=gameName&&new RegExp(`^(?:my |a |an )?(?:${classes})$`,'i').test(gameName);
+    const isClass=gameName&&new RegExp(`^(?:my |a |an )?(?:level \\d+ )?(?:${classes})$`,'i').test(gameName);
     if(gameName&&!isClass&&!/^(?:my |a |an |another |an alt|the )/.test(gameName)){
       const value=/^(?:world of warcraft|wow)$/.test(gameName)?'World of Warcraft':gameName;
       if(state.facts.game?normalize(state.facts.game.value)!==normalize(value):/\b(?:now|switched|different game|another game)\b/.test(q)){clearPlayer();delete state.facts.edition;delete state.opinion;delete state.deniedEdition;}
@@ -101,7 +101,7 @@ export function updateBuddyFacts(state:BuddyConversation,text:string,now:number)
     if(switchPlayer||(klass&&state.facts.playerClass&&normalize(state.facts.playerClass.value)!==normalize(klass[1]))||(name&&state.facts.playerName&&normalize(state.facts.playerName.value)!==normalize(name[1])))clearPlayer();
     if(klass)set('playerClass',klass[1]);
     if(name)set('playerName',name[1]);
-    const level=sentence.match(/\b(?:i(?:'m| am) (?:actually |currently |now |at )*(?:level|lvl)|my (?:character(?:'s)? )?level is)\s*(\d{1,3})\b/i);
+    const level=sentence.match(/\b(?:i(?:'m| am) (?:actually |currently |now |at |a |an )*(?:level|lvl)|my (?:character(?:'s)? )?level is)\s*(\d{1,3})\b/i);
     if(level&&Number(level[1])>0)set('playerLevel',String(Number(level[1])));
   }
   return changed;

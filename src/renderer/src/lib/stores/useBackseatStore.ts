@@ -64,6 +64,7 @@ import {
   pickHintedSource,
   type BackseatGameSelection,
 } from '../../../../shared/backseatGames';
+import { POE_SOURCE, poeProfile } from '@shared/poe2';
 import { startCapture, stopCapture, type CaptureHandle } from '../backseat/captureController';
 import {
   captureErrorClass,
@@ -146,6 +147,7 @@ interface BackseatStore {
   active: Record<string, boolean>;
   /** Who we are sharing a screen with right now, if anyone. */
   sharingFor: string | null;
+  poeSession: string | null;
   /** The shared stream, for the preview in the call window. */
   stream: MediaStream | null;
   /** What is being shared, for the label under the preview. */
@@ -247,6 +249,12 @@ function clearWatchTimer(): void {
 }
 
 /** The armed-grid + send path, for whoever is showing the share UI. */
+export async function askPoe(characterId:string,text:string,conversationOnly=false):Promise<void>{
+  const {poeSession,sharingFor}=useBackseatStore.getState();
+  if(!poeSession||sharingFor!==characterId||!text.trim())throw Error('Start PoE 2 in Buddy first.');
+  const result=await sei.backseatTick({characterId,sessionId:poeSession,kind:'user',text:text.slice(0,4000),capturedAt:Date.now(),grid:'',frameAges:[],conversationOnly,awaitOutcome:true});
+  if(result && !['spoke','silent','aborted'].includes(result))throw Error('PoE 2 question '+result);
+}
 export function backseatCapture(): CaptureHandle | null {
   return capture;
 }
@@ -426,6 +434,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
   return {
     active: {},
     sharingFor: null,
+    poeSession: null,
     stream: null,
     sourceName: null,
     starting: false,
@@ -434,7 +443,12 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
     watch: null,
 
     share: async (characterId, source, game, trigger = 'picker') => {
-      if (get().starting) return false;
+      if (get().starting || get().poeSession || (source.id===POE_SOURCE&&get().sharingFor)) return false;
+      const manual=source.id===POE_SOURCE;
+      if(!manual&&(/^Path of Exile 2\b/i.test(source.name)||poeProfile(useBuddyStore.getState().configs[characterId]))){
+        set({error:'Use Buddy → Start PoE 2 for manual inspection.'});
+        return false;
+      }
       const epoch = scopeEpoch;
       const generation = ++shareGen;
       const previousStartup = startupDrain;
@@ -484,6 +498,15 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
         // registered after that sweep. A no-op when it is already gone.
         await endObsolete();
         return false;
+      }
+      if(manual){
+        if(!captureSessionId||!poeProfile(useBuddyStore.getState().configs[characterId])){
+          await endObsolete();
+          if(valid())set({starting:false,error:'Select a PoE 2 character first.'});
+          return false;
+        }
+        set({sharingFor:characterId,poeSession:captureSessionId,stream:null,sourceName:'PoE 2 · manual only',starting:false,error:null,active:{...get().active,[characterId]:true}});
+        return true;
       }
       try {
         const started = await openCapture(characterId, source, false, valid);
@@ -581,7 +604,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
       shareGen += 1; // a capture recovery in progress is over too
       capture = null;
       stopCapture();
-      set({ sharingFor: null, stream: null, sourceName: null, starting: false, error: null });
+      set({ sharingFor: null, poeSession:null, stream: null, sourceName: null, starting: false, error: null });
       if (!characterId) return;
       set((s) => {
         const next = { ...s.active };
@@ -630,6 +653,7 @@ export const useBackseatStore = create<BackseatStore>((set, get) => {
       set({
         watch: null,
         active: {},
+        poeSession:null,
         sharingFor: null,
         stream: null,
         sourceName: null,

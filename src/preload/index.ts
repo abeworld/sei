@@ -203,6 +203,7 @@ const api: RendererApi = {
   onBuddyConfig: (cb) => { const listener = (_e: Electron.IpcRendererEvent, characterId: string, config: import('../shared/buddyPolicy').BuddyConfig) => cb(characterId, config); ipcRenderer.on(IpcChannel.buddy.config, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.config, listener); },
   onBuddyShortcut: (cb) => { const listener = (_e: Electron.IpcRendererEvent, action: 'focus' | 'inspect' | 'talk' | 'region') => cb(action); ipcRenderer.on(IpcChannel.buddy.shortcut, listener); return () => ipcRenderer.removeListener(IpcChannel.buddy.shortcut, listener); },
   knowledgeRestoreCompaction: (characterId) => ipcRenderer.invoke(IpcChannel.knowledge.restoreCompaction, characterId),
+  poeTracking:(characterId,sessionId,enable)=>ipcRenderer.invoke(IpcChannel.buddy.poeTracking,{characterId,sessionId,enable}),
   buddyGet: (characterId) => ipcRenderer.invoke(IpcChannel.buddy.get, characterId),
   buddySet: (characterId, config) => ipcRenderer.invoke(IpcChannel.buddy.set, { characterId, config }),
   buddyFocus: (characterId, focus) => ipcRenderer.invoke(IpcChannel.buddy.focus, { characterId, focus }),

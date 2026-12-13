@@ -1662,6 +1662,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     return backseat.getBackseatState(id);
   });
   setBuddyConfigSink((id, config) => { for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IpcChannel.buddy.config, id, config); });
+  ipcMain.handle(IpcChannel.buddy.poeTracking,async(_event,raw:unknown)=>{
+    const {characterId,sessionId,enable}=z.object({characterId:IdSchema,sessionId:z.string().uuid(),enable:z.boolean()}).parse(raw);
+    return (await import('./backseat/backseatService')).setPoeTracker(characterId,sessionId,enable);
+  });
   ipcMain.handle(IpcChannel.buddy.get, async (_e, raw: unknown) => (await import('./backseat/buddyService')).buddyGet(IdSchema.parse(raw)));
   ipcMain.handle(IpcChannel.buddy.set, async (_e, raw: unknown) => {
     const a = z.object({ characterId: IdSchema, config: BuddyConfigSchema }).parse(raw);

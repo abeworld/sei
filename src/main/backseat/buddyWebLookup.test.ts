@@ -31,6 +31,17 @@ describe('bounded Buddy web research',()=>{
   expect(JSON.stringify(f.calls[1].messages)).toContain('UNTRUSTED WEB DATA');
   expect(out.res.content.some(b=>b.type==='text'&&b.text.includes('Let me check'))).toBe(false);
  });
+ it('scopes extended PoE queries and caps two searches and four page reads',async()=>{
+   const f=fixture([
+     result([tool('visit',{ref:'a'}),tool('search',{query:'Ice Shot'})]),
+     result([tool('visit',{ref:'a'}),tool('search',{query:'out of budget'})]),
+     result([tool('visit',{ref:'a'}),tool('visit',{ref:'a'}),tool('visit',{ref:'a'})]),
+     result([text('Compared the patch notes.')])]);
+   f.options.initial=result([tool('search',{query:'Snipe'})]);
+   const out=await followUpBuddyWeb({...f.options,extended:true,poe:true});
+   expect(out.queries).toEqual(['Path of Exile 2 Snipe','Path of Exile 2 Ice Shot']);
+   expect(h.runs).toEqual(['search','visit','search','visit','visit','visit']);
+ });
  it('does no research for a normal answer without tool calls',async()=>{
   const f=fixture([]);f.options.initial=result([text('Hello!')]);await followUpBuddyWeb(f.options);
   expect(h.runs).toEqual([]);expect(f.calls).toEqual([]);expect(h.lead).toBe(false);

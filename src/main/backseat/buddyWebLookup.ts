@@ -12,17 +12,19 @@ export const buddySearchRequested=(text:string):boolean=>/^look this up online:/
 const webCalls=(result:LlmResult)=>result.content.filter(b=>b.type==='tool_use'&&(b.name==='search'||b.name==='visit')) as Array<{type:'tool_use';id:string;name:string;input:Record<string,unknown>}>;
 const failure=(text:string):LlmResult=>({content:[{type:'text',text,citations:[]}],text,toolUses:[],usage:{},stopReason:'end_turn'});
 
-/** One fresh session, <=1 search +2 page reads, <=2 model follow-ups, no retry. */
+/** Default one search and two reads. Expanded limits require explicit PoE profile opt-in. */
 export async function followUpBuddyWeb(p:{
   initial:LlmResult;llm:LlmProvider;system:LlmCallParams['system'];messages:LlmMessage[];
   settings:WebSearchSettings;signal:AbortSignal;onLead:(text:string)=>Promise<void>;
   update:(state:BuddyResearch)=>void;trace:(event:string,data:Record<string,string|number|boolean>)=>void;
-  timeoutMs?:number;
+  timeoutMs?:number; extended?:boolean; poe?:boolean;
 }):Promise<{res:LlmResult;queries:string[]}> {
   if(!webCalls(p.initial).length)return {res:p.initial,queries:[]};
+  const deep=p.poe&&p.extended;
+  const rounds=deep?5:2, maxReads=deep?4:2, maxSearches=deep?2:1, timeout=p.timeoutMs??(deep?120_000:60_000);
   const ctrl=new AbortController(),onOuter=()=>ctrl.abort(p.signal.reason),started=Date.now();
   p.signal.addEventListener('abort',onOuter,{once:true});if(p.signal.aborted)onOuter();
-  const timer=setTimeout(()=>ctrl.abort(new Error('research deadline')),p.timeoutMs??60_000);
+  const timer=setTimeout(()=>ctrl.abort(new Error('research deadline')),timeout);
   const bounded=async<T>(work:Promise<T>):Promise<T>=>{
     if(ctrl.signal.aborted)throw ctrl.signal.reason??new Error('aborted');
     let abort!:()=>void;
@@ -33,7 +35,7 @@ export async function followUpBuddyWeb(p:{
   ws.beginTurn();
   const read=new Set<string>(),queries:string[]=[],messages=[...p.messages];
   let calls=0,searches=0,current=p.initial,hadError=false;
-  const sources=():BuddyResearch['sources']=>[...ws.refs.values()].slice(0,5).flatMap(ref=>{
+  const sources=():BuddyResearch['sources']=>[...ws.refs.values()].slice(0,deep?16:5).flatMap(ref=>{
     try{const url=new URL(ref.url);if(!['http:','https:'].includes(url.protocol))return [];
       return [{title:String(ref.title||url.hostname).slice(0,160),url:url.href.slice(0,2000),read:read.has(ref.url)}];
     }catch{return [];}
@@ -49,7 +51,7 @@ export async function followUpBuddyWeb(p:{
     p.update({status:'searching',sources:[]});p.trace('web-start',{});
     const lead=replyTextOf(p.initial.content,' ').trim();
     await bounded(p.onLead(lead&&lead.length<=240?lead:'Let me check that online.'));
-    for(let round=0;round<2;round++){
+    for(let round=0;round<rounds;round++){
       const uses=webCalls(current);
       if(!uses.length){finish();return {res:answer(current),queries};}
       messages.push({role:'assistant',content:current.content});
@@ -60,17 +62,18 @@ export async function followUpBuddyWeb(p:{
         if(block.name==='search'||block.name==='visit'){
           const input=block.input as Record<string,unknown>;
           const ref=String(input.ref??'').trim().replace(/^\[|\]$/g,'').replace(/\.$/,'').toLowerCase();
-          if(calls>=3||(block.name==='search'&&searches>=1)) content='Lookup budget reached. Answer from checked information, or explain what remains unknown.';
+          if(block.name==='search'?searches>=maxSearches:calls-searches>=maxReads) content='Lookup budget reached. Answer from checked information, or explain what remains unknown.';
           else if(block.name==='visit'&&!ws.refs.has(ref))content='Visit only a result letter returned by this turn’s search.';
           else{
             calls++;if(block.name==='search')searches++;
             try{
               const query=String(input.query??'').trim().replace(/\s+/g,' ').slice(0,200);
-              if(block.name==='search')queries.push(query);
+              const scoped=p.poe&&!/path of exile 2|poe ?2/i.test(query)?'Path of Exile 2 '+query:query;
+              if(block.name==='search')queries.push(scoped);
               let actualRef=ref;
-              let result=await bounded(ws.runTool(block.name,block.name==='search'?{query}:{ref,page:1},{signal:ctrl.signal}));
+              let result=await bounded(ws.runTool(block.name,block.name==='search'?{query:scoped}:{ref,page:1},{signal:ctrl.signal}));
               const alternative=String(input.fallback_ref??'').trim().replace(/^\[|\]$/g,'').replace(/\.$/,'').toLowerCase();
-              if(block.name==='visit'&&result.is_error&&calls<3&&alternative!==ref&&ws.refs.has(alternative)){
+              if(block.name==='visit'&&result.is_error&&calls-searches<maxReads&&alternative!==ref&&ws.refs.has(alternative)){
                 calls++;actualRef=alternative;
                 result=await bounded(ws.runTool('visit',{ref:alternative,page:1},{signal:ctrl.signal}));
                 p.trace('web-fallback',{ok:!result.is_error,calls});
@@ -86,9 +89,9 @@ export async function followUpBuddyWeb(p:{
       }
       // This URL list is derived from actual results, not invented by the model.
       const list=sources();p.update({status:'searching',sources:list});
-      messages.push({role:'user',content:[...results,{type:'text',text:`Actual search sources (read=false means snippet only): ${JSON.stringify(list)}. ${hadError?'A lookup failed; be explicit about limits.':''} ${round===1?'Research budget is finished. Give the answer now from the evidence, or say what you could not verify.':'Read a relevant result with visit before making a version-specific recommendation.'}`} ]});
-      const remaining=Math.max(1,(p.timeoutMs??60_000)-(Date.now()-started));
-      current=await bounded(p.llm.call({system:p.system,messages,tools:round===1?[]:BUDDY_WEB_TOOLS,
+      messages.push({role:'user',content:[...results,{type:'text',text:`Actual search sources (read=false means snippet only): ${JSON.stringify(list)}. ${hadError?'A lookup failed; be explicit about limits.':''} ${round===rounds-1?'Research budget is finished. Give the answer now from the evidence, or say what you could not verify.':'Read a relevant result with visit before making a version-specific recommendation.'}`} ]});
+      const remaining=Math.max(1,timeout-(Date.now()-started));
+      current=await bounded(p.llm.call({system:p.system,messages,tools:round===rounds-1?[]:BUDDY_WEB_TOOLS,
         ...(round===0&&ws.refs.size>0&&!read.size?{toolChoice:{type:'tool' as const,name:'visit'}}:{}),
         maxTokens:900,timeoutMs:remaining,maxRetries:0,signal:ctrl.signal}));
       if(p.signal.aborted)throw p.signal.reason;

@@ -26,6 +26,8 @@ export interface BuddyRuntime {
     }
   >;
   exposed: Set<string>;
+  poeArea?:BuddyDiagnostics['poeArea'];
+  inspection?: BuddyDiagnostics['inspection'];
   research: BuddyResearch;
   activity: BuddyActivity;
   conversation: BuddyConversation;
@@ -114,6 +116,8 @@ export function buddyFeedback(
 export function buddyDiagnostics(id: string): BuddyDiagnostics {
   const s = live.get(id);
   return {
+    poeArea:s?.poeArea,
+    inspection: s?.inspection,
     activity: s?.activity ?? idleBuddyActivity(),
     research: s?.research ?? {status:'idle',sources:[]},
     sessionId: s?.policy.sessionId ?? null,

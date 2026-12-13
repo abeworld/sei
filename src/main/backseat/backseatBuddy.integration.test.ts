@@ -34,7 +34,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' } }));
 vi.mock('../analytics', () => ({ capture: () => {}, captureSurfaceError: () => {}, surfaceErrorClass: () => 'x' }));
-vi.mock('./buddyStore', () => ({ readBuddyConfig: async () => ({enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]}), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
+vi.mock('./buddyStore', () => ({ readBuddyConfig: vi.fn(async () => ({enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]})), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
 vi.mock('../paths', () => ({ paths: { memoryDir: () => '/nonexistent/sei-test-memory' } }));
 vi.mock('../configStore', () => ({ loadConfig: async () => ({}) }));
 vi.mock('../characterStore', () => ({
@@ -98,7 +98,11 @@ vi.mock('../../bot/web/webTools.js',async original=>{const actual=await original
 }};});
 
 import { buddyDelivery, buddyFocus, buddyGet, buddySet, buddyDiagnostics } from './buddyService';
-import { endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
+import {newRanger,POE_SOURCE} from '../../shared/poe2';
+import {readBuddyConfig} from './buddyStore';
+import {inspectPoeWindow} from './poe2Inspection';
+vi.mock('./poe2Inspection',()=>({inspectPoeWindow:vi.fn(),runningPoeClient:vi.fn().mockRejectedValue(new Error('No game in test'))}));
+import { inspectPoeShortcut,endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
 
 const CH = 'sui';
 let now = 2_000_000;
@@ -131,6 +135,54 @@ describe('integrated Buddy persistence and cancellation', () => {
   initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.timeline.push(`said:${m.text}`);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
  afterEach(async()=>{h.appendGate?.release();h.companionGate?.release();await endBackseat(CH);vi.useRealTimers();});
+ it('paces local PoE reminders, respects focus, and stops without model or image requests',async()=>{
+   vi.useRealTimers();
+   vi.useFakeTimers({toFake:['Date','setInterval','clearInterval']});
+   const p={...newRanger('ice'),currentGoal:'Reach Ogham Village'};
+   p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   await vi.advanceTimersByTimeAsync(359_999);
+   expect(h.said).toEqual([]);
+   await vi.advanceTimersByTimeAsync(1);
+   expect(h.said).toEqual(['Quick reminder of the plan. Reach Ogham Village']);
+   await buddyDelivery(CH,h.speech[0].id,'completed');
+   await buddyFocus(CH,true);
+   await vi.advanceTimersByTimeAsync(600_000);
+   expect(h.said).toHaveLength(1);
+   await buddyFocus(CH,false);
+   await vi.advanceTimersByTimeAsync(30_000);
+   expect(h.said[1]).toContain('Ice Shot');
+   await buddyDelivery(CH,h.speech[1].id,'completed');
+   await endBackseat(CH);
+   await vi.advanceTimersByTimeAsync(900_000);
+   expect(h.said).toHaveLength(2);
+   expect(h.fullRequests).toEqual([]);
+   expect(inspectPoeWindow).not.toHaveBeenCalled();
+ });
+ it('only a manual hotkey can supply one frozen image to one PoE question',async()=>{
+   const p=newRanger('ice');
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const q:BackseatTick={characterId:CH,sessionId,kind:'user',text:'Review my build',capturedAt:now,grid:'',frameAges:[]};
+   expect(await handleTick({...q,kind:'idle'})).toBe('dropped');
+   expect(await handleTick({...q,grid:'forged'})).toBe('dropped');
+   expect(await handleTick({...q,sessionId:undefined})).toBe('dropped');
+   expect(inspectPoeWindow).not.toHaveBeenCalled();
+   vi.mocked(inspectPoeWindow).mockResolvedValue({frozen:true,dataUrl:'data:image/jpeg;base64,AAAA',capturedAt:now,width:100,height:100});
+   expect(inspectPoeShortcut()).toBe(true);expect(inspectPoeShortcut()).toBe(true);
+   await handleTick({...q,conversationOnly:true});
+   await handleTick(q);await handleTick(q);
+   expect(inspectPoeWindow).toHaveBeenCalledTimes(1);
+   expect(h.contents.map(row=>row.filter(b=>b.type==='image').length)).toEqual([0,1,0]);
+   expect(h.contents[1].at(-1)?.text).toContain('GuyThatDies');
+   expect(h.routes[1]).toMatchObject({reasoning:'deep'});
+   expect(h.fullRequests[1].tools?.map(t=>t.name)).toEqual(['search','visit']);
+   expect(inspectPoeShortcut()).toBe(true);
+   await buddySet(CH,{...await buddyGet(CH),profiles:[{...p,version:'1.1'}]});
+   await handleTick(q);
+   expect(h.contents.at(-1)?.some(b=>b.type==='image')).toBe(false);
+ });
  it('strategy routes once to deeper reasoning but trivia stays normal',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');
   await tick('user','What would be the best quest to do after this?');
