@@ -1,17 +1,25 @@
-import {mkdtemp,appendFile,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,appendFile,rm,writeFile,rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {nextPoeReminder} from './poeReminders';
 import {followPoeAreas,parsePoeArea} from './poeArea';
 import {describe,expect,it} from 'vitest';
 import {buddyIntent,buddyIntentCanSearch,newBuddyConversation,updateBuddyFacts} from '../../shared/buddyConversation';
-import {newRanger,poeIntent,PoeSnapshotSchema,poeDeltas,checkpoints} from '../../shared/poe2';
+import {newRanger,poeLocationReply,poeIntent,PoeSnapshotSchema,poeDeltas,checkpoints} from '../../shared/poe2';
 import {BuddyConfigSchema} from '../../shared/buddyPolicy';
 import {poeContext,nearbyPassives} from './poe2Context';
 import {parsePlan,decodePob} from '../../renderer/src/lib/backseat/poeImport';
 import {deflateSync} from 'node:zlib';
 
 describe('PoE 2 specialist',()=>{
+  it('answers standalone location checks locally without swallowing strategy questions',()=>{
+    const area={state:'tracking' as const,zone:'Ogham Farmlands',act:1};
+    expect(poeLocationReply('Where am I right now?',area)).toContain('Ogham Farmlands, Act 1');
+    expect(poeLocationReply('Où suis-je ?',area)).toContain('Ogham Farmlands, acte 1');
+    expect(poeLocationReply('Where am I going next?',area)).toBeUndefined();
+    expect(poeLocationReply('Where am I?',{state:'reconnecting'})).toContain('retry');
+    expect(poeLocationReply('Where am I?',undefined)).toContain('unavailable');
+  });
   it('only accepts structured area transitions and never returns chat or unknown names',()=>{
     const log='2026/12/13 09:00:00 12345 abc123 [INFO Client 100] ';
     const transition='Generating level 10 area "G1_12" with seed 123456';
@@ -38,6 +46,12 @@ describe('PoE 2 specialist',()=>{
     const text=poeContext(p,'Where next?',newBuddyConversation(),area);
     expect(text).toContain('"reportedZone":"Ogham Farmlands"');
     expect(text).not.toContain('Keth');
+    expect(text).toContain('Ogham Village is the next stop');
+    for(const state of ['waiting','reconnecting','error'] as const){
+      const lost=poeContext(p,'Where next?',newBuddyConversation(),{state});
+      expect(lost).not.toContain('Keth');
+      expect(lost).not.toContain('reportedZone');
+    }
     const used=new Set<string>();
     const cue=nextPoeReminder(cfg,area,used)!;
     expect(cue.text).toContain('lute');expect(cue.text).toContain('Ogham Village');
@@ -60,11 +74,14 @@ describe('PoE 2 specialist',()=>{
       stop=await followPoeAreas(file,area=>events.push(area),()=>events.push('error'));
       await appendFile(file,'@Whisper: private\n'+event.replace('G1_12','G1_2'));
       await expect.poll(()=>events,{timeout:4500}).toEqual([{zone:'Clearfell',act:1}]);
+      await rename(file,path.join(dir,'previous.txt'));
+      await writeFile(file,event);
+      await expect.poll(()=>events,{timeout:4500}).toEqual([{zone:'Clearfell',act:1},'error']);
     }finally{
       stop?.();
       if(path.dirname(dir)===path.resolve(tmpdir())&&path.basename(dir).startsWith('sei-poe-log-'))await rm(dir,{recursive:true,force:true});
     }
-  },7000);
+  },11000);
   it.each(['Where do I go from here?', 'What should I do next?', 'Review my build', 'Which support gem should I socket?', 'Does this support work with my main skill?', 'Why did I die?', 'Is this ring an upgrade?', 'Which passive would you pick?', 'How do I get more Spirit?', 'What does this tooltip mean?', 'Where do I get my next ascendancy points?', 'Compare these choices.', 'Should I respec?', 'Où aller maintenant ?', 'Je passe sur Ice Shot ?', 'Quelle gemme de soutien ?'])('offers research and strategy for %s',q=>{
     const route=poeIntent(q,buddyIntent(q));
     expect(route).toBe('advice');expect(buddyIntentCanSearch(route)).toBe(true);

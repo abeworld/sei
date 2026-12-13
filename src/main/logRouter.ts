@@ -62,6 +62,8 @@ function classify(line: string): { tag: string | null; level: 'info' | 'warn' | 
 export interface LogRouterOptions {
   characterId: string;
   sendBatch: (batch: LogBatch) => void;
+  /** Keep live console diagnostics without creating a session log on disk. */
+  memoryOnly?: boolean;
 }
 
 export interface LogRouter {
@@ -71,10 +73,13 @@ export interface LogRouter {
 
 export async function createLogRouter(opts: LogRouterOptions): Promise<LogRouter> {
   const { characterId, sendBatch } = opts;
-  const tsForFile = new Date().toISOString().replace(/[:.]/g, '-');
-  const logFile = path.join(paths.logsDir(), `${characterId}-${tsForFile}.log`);
-  await mkdir(paths.logsDir(), { recursive: true });
-  const stream: WriteStream = createWriteStream(logFile, { flags: 'a' });
+  let stream: WriteStream | undefined;
+  if (!opts.memoryOnly) {
+    const tsForFile = new Date().toISOString().replace(/[:.]/g, '-');
+    const logFile = path.join(paths.logsDir(), `${characterId}-${tsForFile}.log`);
+    await mkdir(paths.logsDir(), { recursive: true });
+    stream = createWriteStream(logFile, { flags: 'a' });
+  }
 
   let buffer: LogEntry[] = [];
   let dropped = 0;
@@ -135,9 +140,9 @@ export async function createLogRouter(opts: LogRouterOptions): Promise<LogRouter
       const cleaned = line.replace(/\r?$/, '');
       if (!cleaned) return;
 
-      // Tee EVERY physical line to file unconditionally (file shape unchanged).
+      // File-backed sessions preserve the original physical lines.
       try {
-        stream.write(cleaned + '\n');
+        stream?.write(cleaned + '\n');
       } catch {
         // ignore — file may be temporarily unavailable; in-memory batch unaffected
       }
@@ -237,7 +242,8 @@ export async function createLogRouter(opts: LogRouterOptions): Promise<LogRouter
           // ignore
         }
       }
-      await new Promise<void>((resolve) => stream.end(() => resolve()));
+      const file = stream;
+      if (file) await new Promise<void>((resolve) => file.end(() => resolve()));
     },
   };
 }

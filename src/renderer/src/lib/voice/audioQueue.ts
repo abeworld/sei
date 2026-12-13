@@ -30,7 +30,7 @@ import { tapClipLevel } from './avatarLevelTap';
 
 export interface TtsStreamHandle {
   /** Append encoded audio/mpeg bytes as they arrive. */
-  push(chunk: ArrayBuffer): void;
+  push(chunk: ArrayBuffer, progressiveMpeg?: boolean): void;
   /** All chunks delivered — the clip may finish playing out. */
   end(): void;
   /** Upstream failed. Whatever already arrived plays out; nothing more comes. */
@@ -81,6 +81,7 @@ export interface AudioQueue {
       turn?: string;
       onDone?: (completed: boolean) => void;
       onStarted?: () => void;
+      onFailure?: (reason: 'stalled' | 'synthesis' | 'playback') => void;
       /** 261010: asked once, as this clip reaches the playhead; true drops it
        *  unplayed (onDone(false)). The backseat staleness gate. */
       stale?: () => boolean;
@@ -137,6 +138,7 @@ type StreamItem = {
   /** Once-only completion report (see enqueueStream's opts.onDone). */
   onDone: ((completed: boolean) => void) | null;
   onStarted: (() => void) | null;
+  onFailure?: (reason: 'stalled' | 'synthesis' | 'playback') => void;
   /** Playhead check (see enqueueStream's opts.stale). */
   stale: (() => boolean) | null;
 };
@@ -298,6 +300,7 @@ export function createAudioQueue(
     onDone: ((completed: boolean) => void) | null = null,
     onStarted?: (() => void) | null,
     stale?: (() => boolean) | null,
+    onFailure?: StreamItem['onFailure'],
   ): void {
     // Local TTS (260816) delivers WAV bytes instead of mp3. Sniff the RIFF
     // header: a WAV clip is typed honestly and carries its exact length in its
@@ -329,6 +332,7 @@ export function createAudioQueue(
       URL.revokeObjectURL(url);
     };
     const done = (): void => {
+      if (current === el) onFailure?.('playback');
       settleCurrent(el, false);
       finishCurrent(el);
     };
@@ -369,6 +373,7 @@ export function createAudioQueue(
         if(item.stale?.()){ item.onDone?.(false); currentDone=null;finishCurrent(current!);return; }
         const total = item.chunks.reduce((n, c) => n + c.byteLength, 0);
         if (total === 0) {
+          if (!item.failed) item.onFailure?.('synthesis');
           currentDone = null;
           item.onDone?.(false);
           playNext();
@@ -380,7 +385,7 @@ export function createAudioQueue(
           all.set(new Uint8Array(c), off);
           off += c.byteLength;
         }
-        playBuffer(all.buffer, item.characterId, item.rate, item.text, item.onDone, item.onStarted, item.stale);
+        playBuffer(all.buffer, item.characterId, item.rate, item.text, item.onDone, item.onStarted, item.stale, item.onFailure);
       };
       if (item.ended || item.failed) playCollected();
       else {
@@ -420,6 +425,7 @@ export function createAudioQueue(
     let silencePadded = false;
 
     const done = (): void => {
+      if (current === el && !item.failed && !item.stale?.()) item.onFailure?.('playback');
       settleCurrent(el, false);
       finishCurrent(el);
     };
@@ -507,7 +513,29 @@ export function createAudioQueue(
     beginClip(el, done);
   }
 
+  // Only watch the current slot. A long reply, queued sentence or deliberate
+  // pause must never time out while the playhead is making progress.
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  function watchSlot(item: StreamItem): void {
+    let position = 0;
+    const check = () => {
+      if (!current || stopped || item.dropped) return;
+      if (ducked || (current.currentTime || 0) !== position) {
+        position = current.currentTime || 0;
+        stallTimer = setTimeout(check, 20_000);
+        return;
+      }
+      item.onFailure?.('stalled');
+      const el = current;
+      el.pause();
+      settleCurrent(el, false);
+      finishCurrent(el);
+    };
+    stallTimer = setTimeout(check, 20_000);
+  }
+
   function playNext(): void {
+    clearTimeout(stallTimer);
     if (stopped) {
       current = null;
       busy = false;
@@ -531,7 +559,10 @@ export function createAudioQueue(
       item.dropped = true;
       item.onDone?.(false);
       playNext();
-    } else playStream(item);
+    } else {
+      if (item.onFailure) watchSlot(item);
+      playStream(item);
+    }
   }
 
   /**
@@ -631,6 +662,7 @@ export function createAudioQueue(
       }
     }
     pending.length = 0;
+    clearTimeout(stallTimer);
     // Cut off: whatever was playing did not finish.
     settleCurrent(null, false);
     if (current) {
@@ -685,11 +717,23 @@ export function createAudioQueue(
         onEnd: null,
         onDone: once(opts?.onDone),
         onStarted: opts?.onStarted ?? null,
+        onFailure: opts?.onFailure,
         stale: opts?.stale ?? null,
       };
       const handle: TtsStreamHandle = {
-        push(chunk) {
+        push(chunk, progressiveMpeg) {
           if (item.dropped || item.ended || item.failed) return;
+          // A local reservation may still receive a Windows WAV. Commit to
+          // MediaSource only once the first Qwen MPEG packet is here.
+          if (progressiveMpeg && item.blob && canStreamMpeg()) {
+            item.blob = false;
+            if (item.onEnd) {
+              if (item.stale?.()) return;
+              item.onEnd = null;
+              currentCleanup = null;
+              playStream(item);
+            }
+          }
           if (item.onChunk) item.onChunk(chunk);
           else item.chunks.push(chunk);
         },
@@ -700,6 +744,7 @@ export function createAudioQueue(
         },
         fail() {
           if (item.dropped || item.ended || item.failed) return;
+          item.onFailure?.('synthesis');
           item.failed = true;
           item.onEnd?.();
         },

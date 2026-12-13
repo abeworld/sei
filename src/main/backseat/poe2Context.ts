@@ -1,4 +1,9 @@
 import data from './poe2-index.json';
+import {campaign,unconfirmed,rangerChoice} from '../../shared/poeCampaign';
+import {poeRoute} from './poeReminders';
+import {routeHelp,zoneBriefing} from './poeEncounters';
+import {rangerReference,rangerRequirements} from './poeRanger';
+import {swapAdvice} from '../../shared/poeProgress';
 import type {BuddyDiagnostics,BuddyProfile} from '../../shared/buddyPolicy';
 import {checkpoints,ICE_PATCH,poeDeltas,rangerAdvice,RANGER_GUIDE,type PoeSnapshot} from '../../shared/poe2';
 import type {BuddyConversation} from '../../shared/buddyConversation';
@@ -41,15 +46,34 @@ export function poeContext(p:BuddyProfile,text:string,conversation:BuddyConversa
   const saved=p.poe2!;
   const tracked=area?.state==='tracking'&&area.zone&&area.act;
   const s=tracked?{...saved,act:area.act!,zone:area.zone!}:saved;
+  const locationLost=!!area&&!tracked;
   const level=Number(conversation.facts.playerLevel?.value)||s.level||s.current?.level;
   const compatible=knownVersion(p.version);
   const q=' '+normalize(text)+' ';
   const plan=s.plan;
   const facts={
-    character:s.name,league:s.league,reportedLevel:level,act:s.act===7?'endgame':s.act,reportedZone:s.zone,
+    character:s.name,league:s.league,reportedLevel:level,
+    confirmedUpdates:s.progress,
+    transition:s.guide&&compatible&&s.phase!=='ice'?swapAdvice({...s,level},false):undefined,
+    act:locationLost?undefined:s.act===7?'endgame':s.act,
+    reportedZone:locationLost?undefined:s.zone,
+    nextRoute:tracked&&compatible?poeRoute(s.zone,false,s.completed):undefined,
+    localLandmarks:tracked?routeHelp(p,area,'Route details'):undefined,
+    possibleEncounter:tracked&&/\b(boss|fight|combat|battle|affronter)\b/.test(q)?zoneBriefing(p,s.zone,false)?.text:undefined,
+    previousFieldOnly:area?.lastField&&area.lastField.zone!==area.zone
+      ? {...area.lastField,seenAt:new Date(area.lastField.seenAt).toISOString()}:undefined,
     lastEdit:s.updated?new Date(s.updated).toISOString():undefined,playerJournal:s.journal,
-    selectedCheckpoints:checkpoints(s),otherConfirmedIds:s.completed,
-    campaignHints: s.act===1?'Early route: Clearfell, Grelwood, Red Vale, return to Grelwood, Grim Tangle, cemetery and both tombs, Hunting Grounds. Check Freythorn before Ogham. Confirm quest prerequisites before directing a return.':
+    selectedCheckpoints:locationLost||!compatible?undefined:checkpoints(s).map(({id,zone,objective,reward,step,choices,confirmed})=>({
+      zone,objective,reward,confirmed,step:confirmed?undefined:step,choices,
+      suggestion:s.guide&&!confirmed?rangerChoice(id):undefined,
+    })),
+    matchingRewards:compatible?campaign.filter(c=>[c.objective,c.zone,...(c.aliases??[])].some(n=>matches(q,n))
+      || (/\b(spirit|esprit)\b/.test(q)&&c.reward.includes('Spirit'))
+      || (/\b(passive points|skill points|points de passif)\b/.test(q)&&c.reward.includes('passive points')))
+      .map(c=>[c.act,c.zone,c.objective,c.reward,c.step,c.choices,s.completed.includes(c.id)?'confirmed':'unknown']):undefined,
+    earlierUnconfirmed:locationLost||!compatible?undefined:unconfirmed(s,s.act-1).slice(0,4).map(c=>[c.zone,c.objective,c.reward]),
+    confirmedRewards:campaign.filter(c=>s.completed.includes(c.id)).map(c=>[c.objective,c.choices?.[s.rewardChoices?.[c.id]??-1]??c.reward]),
+    campaignHints: locationLost?undefined:s.act===1?'Early route: Clearfell, Grelwood, Red Vale, return to Grelwood, Grim Tangle, cemetery and both tombs, Hunting Grounds. Check Freythorn before Ogham. Confirm quest prerequisites before directing a return.':
       s.act===2?'Check caravan objectives. Candidate branches include Keth to Lost City and Buried Shrines, Mastodon Badlands to Bone Pits, and Valley of the Titans. Deshar leads toward the Spires. Confirm completed branches.':undefined,
     ranger:s.guide?rangerAdvice(s,p.version,level):undefined,
     importedBaseline:s.current?snapshot(s.current,q,compatible):undefined,
@@ -64,12 +88,17 @@ export function poeContext(p:BuddyProfile,text:string,conversation:BuddyConversa
   return [
     'PATH OF EXILE 2 specialist. Answer in the user’s language. Give one action, reason and downside first. Keep distinct the current character, last import, a hypothetical alternative and a guide. Explicit player corrections win. Unknown progress means ask, never infer completion or an exact exit direction. A still cannot explain a death. Speak no URLs.',
     tracked?'Location is the latest zone from the running game log (pre-1.0 ID mapping). Use this act and zone for directions without asking for a screenshot. Player corrections win. Never infer character level, quest completion or exact position from a zone.':
+      locationLost?'Zone tracking has no current match. Ignore earlier locations for directions. Ask for the zone name if needed.':
       'Location fields are saved estimates only. No live zone confirmed. If needed, ask for the zone name.',
+    'Prioritize one actionable step in the current zone. Unconfirmed means unknown, never assume a missed bonus or an unfinished quest. Check for an unused reward item before recommending travel. Respect prerequisites and the reported quest. Never say you saved progress yourself. The player can say “mark Crowbell done” or “undo Crowbell” using the objective name.',
+    'previousFieldOnly is a historical checkpoint for resuming after town or a restart. Never treat it as current position or proof of a reward. confirmedUpdates are explicit corrections to the last import. A true gem means available, not necessarily socketed. Gear values are a partial summary. For repeated blockers, use the confirmed stats and previous Ranger topic to recommend one practical fix.',
     'Use only PoE 2 sources matching the selected patch. Check uncertain unlocks, prices, changed mechanics, crafts and bosses online when available. No guessed costs or live prices. Before a consequential swap check skills, attributes, sustain, defenses and budget. Compare exported totals only under equivalent PoB settings, level and main skill. These are stored totals, never a new simulation.',
-    'Sources checked 2026-12-13. GGG 1.0 preview tree 73854d1 (topology only, confirm links, overrides, weapon sets and prerequisites in game). PoB 2 v0.25.0 gem tags cannot establish support compatibility. Campaign checklist is selective, Acts 1–4, from Mobalytics campaign guides. No Interlude assumptions in Acts 5–6.',
+    'Sources checked 2026-12-13. GGG 1.0 preview tree 73854d1 (topology only, confirm links, overrides, weapon sets and prerequisites in game). PoB 2 v0.25.0 gem tags cannot establish support compatibility. Selected campaign rewards for Acts 1–6 from Breach.gg, PoE2DB and PoE2Dex. No Interlude assumptions in Acts 5–6.',
     s.guide?[
       'Chosen leveling strategy: GuyThatDies, Mobalytics 0.5.5, 2026-12-09 '+RANGER_GUIDE+'. Older strategy, NOT current patch rules. 1.0 gem change source '+ICE_PATCH+'. Do not assume the character already uses this setup.',
-      'Early Ranger: Lightning Arrow clears packs. For bosses place Lightning Rods, trigger them with arrows and replenish using Barrage when available. Check Frost Bomb exposure eligibility. Renly priority Rod. Early supports Elemental Armament I, Rapid Attacks I for Arrow, Concentrated Area for Rod. Freythorn Spirit helps Herald of Thunder. In Act 2 consider Chain II for packs and upgrading Armament.',
+      rangerReference,
+      compatible?rangerRequirements:'',
+      'Lightning Arrow clears packs. For bosses place Lightning Rods, trigger them with arrows and replenish using Barrage when available. Check Frost Bomb exposure eligibility.',
       'Transition checklist: reserve support capacity, an appropriate Spirit gem for Herald of Ice, resources for Freezing Mark and Freezing Salvo, Window of Opportunity I for Snipe and socket upgrades. Verify attributes. Ice Shot clears. Mark the boss, freeze via Salvo and Ice Shot, then Barrage into a precisely timed Snipe. Check Tornado Shot later for tougher enemies. Never promise a one-shot.',
       'Bow first, inspect flat damage, projectile levels, attack speed, quiver, movement boots, life and resistances. Ascendancy open. Guide favors Deadeye Point Blank and cautions that Tailwind affects timing. Verify the current tree. Never invent the author’s exact node order.',
     ].join('\n'):'',

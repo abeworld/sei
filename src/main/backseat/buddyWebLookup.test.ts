@@ -31,6 +31,25 @@ describe('bounded Buddy web research',()=>{
   expect(JSON.stringify(f.calls[1].messages)).toContain('UNTRUSTED WEB DATA');
   expect(out.res.content.some(b=>b.type==='text'&&b.text.includes('Let me check'))).toBe(false);
  });
+ it('only reuses successful PoE pages within a patch and still searches for a fresh reference',async()=>{
+   vi.useFakeTimers();
+   const pages=new Map();
+   const ask=async(scope:string,question='Explain this mechanic')=>{
+     const f=fixture([result([tool('visit',{ref:'a'})]),result([text('Checked.')])]);
+     await followUpBuddyWeb({...f.options,poe:true,pages,scope,question});
+     return h.runs.splice(0);
+   };
+   h.failed=true;
+   await ask('1');
+   expect(pages.size).toBe(0);
+   h.failed=false;
+   expect(await ask('1')).toEqual(['search','visit']);
+   expect(await ask('1')).toEqual(['search']);
+   expect(await ask('1','Latest price?')).toEqual(['search','visit']);
+   expect(await ask('2')).toEqual(['search','visit']);
+   vi.advanceTimersByTime(600001);
+   expect(await ask('2')).toEqual(['search','visit']);
+ });
  it('scopes extended PoE queries and caps two searches and four page reads',async()=>{
    const f=fixture([
      result([tool('visit',{ref:'a'}),tool('search',{query:'Ice Shot'})]),

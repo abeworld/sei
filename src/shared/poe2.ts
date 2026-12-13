@@ -1,8 +1,15 @@
 import {z} from 'zod';
-import type {BuddyConfig,BuddyProfile} from './buddyPolicy';
+import {progressSchema} from './poeProgress';
+import type {BuddyConfig,BuddyProfile,BuddyDiagnostics} from './buddyPolicy';
 import type {BuddyIntent} from './buddyConversation';
 
+export type PoeCheckpoint = { zone: string; act: number; seenAt: number };
 export const POE_SOURCE = 'buddy:poe2:manual';
+export function poeVoiceCheck(text:string) {
+  const q=text.toLowerCase().replace(/[,.!?…]/g,'').trim().replace(/\s+/g,' ');
+  if(/^(?:(?:hey|hello|hi|sei|buddy) )*(?:are you (?:still )?there|can you hear me|i can['’]?t hear you(?: anymore)?)$/.test(q))return "I'm here. I heard you.";
+  if(/^(?:(?:sei|allo|allô) )*(?:tu es (?:toujours )?l[aà]|t['’]es l[aà]|tu m['’]entends|je (?:ne )?t['’]entends (?:plus|pas))$/.test(q))return 'Je suis là, je t’entends.';
+}
 export const RANGER_GUIDE = 'https://mobalytics.gg/poe-2/builds/ice-shot-snipe-ranger-leveling';
 export const ICE_PATCH = 'https://poe2db.tw/us/Ice_Shot';
 export const POE_STATS = ['Life','EnergyShield','Mana','ManaRegen','Spirit','Armour','Evasion','FireResist','ColdResist','LightningResist','ChaosResist','Str','Dex','Int','CombinedDPS','FullDPS','TotalDPS','TotalEHP'] as const;
@@ -18,6 +25,8 @@ export const PoeSnapshotSchema = z.object({
 });
 export type PoeSnapshot=z.infer<typeof PoeSnapshotSchema>;
 export const PoeSchema=z.object({
+  voiceInspect:z.boolean().default(true),
+  progress:progressSchema.optional(),
   guide:z.boolean().default(true),
   autoArea:z.boolean().default(true),
   reminders:z.enum(['off','en','fr']).default('en'),
@@ -26,6 +35,7 @@ export const PoeSchema=z.object({
   zone:z.string().max(100).default(''), act:z.number().int().min(1).max(7).default(1),
   phase:z.enum(['unknown','lightning','ice']).default('unknown'),
   completed:z.array(z.string().max(40)).max(100).default([]),
+  rewardChoices:z.record(z.string().max(40),z.number().int().min(0).max(2)).optional(),
   journal:z.string().max(3000).default(''),
   current:PoeSnapshotSchema.optional(), candidate:PoeSnapshotSchema.optional(),
   plan:z.object({name:z.string().max(120),skills:z.array(z.string().max(400)).max(40),nodes:z.array(z.string().max(100)).max(300)}).optional(),
@@ -45,6 +55,20 @@ export function poeIntent(text:string, generic:BuddyIntent):BuddyIntent {
   if(/\b(build|support|passives?|ascendan\w*|respec|nodes?|gems?|quiver|ring|boots|spirit|mana|skill|boss|died?|death|gear|upgrade|craft\w*|trade|map|atlas|waystones?|act|quests?|tooltip|ice shot|snipe|swap|lightning (?:rod|arrow)|barrage|freeze|where|go next|where were we|ranger|bow|damage|dps|resists?|resistances?|deadeye|pathfinder|tier|currency|orb|jeweller|carquois|gemmes?|niveau|fl[eè]che|arc|comp[eé]tence|mourir|mort|aller|qu[eê]te|passifs?|[ée]quipement|jouer|prochaine?)[s]?\b/i.test(text)||/^(?:et maintenant|o[uù] |what now|and now|what next)/i.test(text.trim()))return 'advice';
   return generic==='question'||generic==='review'||generic==='observation'?'advice':generic;
 }
+// Only a standalone location check. Route requests go through the campaign guide.
+export function poeLocationReply(text:string,area:BuddyDiagnostics['poeArea']){
+  const q=text.trim().toLowerCase().replace(/[.!? ]+$/,'');
+  const french=/^(?:où suis[- ]je|on est où|je suis où|dans quelle zone suis[- ]je)(?: maintenant)?$/.test(q);
+  if(!french&&!/^(?:where (?:am i|are we)|(?:which|what) (?:area|zone|act) (?:am i|are we) in)(?: (?:right )?now)?$/.test(q))return;
+  if(area?.state==='tracking'&&area.zone&&area.act)
+    return french?`Dernière zone détectée, ${area.zone}, acte ${area.act}.`:`Last zone detected, ${area.zone}, Act ${area.act}.`;
+  if(area?.state==='reconnecting')
+    return french?'Je cherche encore le jeu. Je réessaie automatiquement.':'I’m still looking for the game. I’ll retry automatically.';
+  if(area?.state==='waiting')
+    return french?'J’attends une zone reconnue dans le journal du jeu.':'I’m waiting for a recognized zone in the game log.';
+  return french?'Le suivi de zone est indisponible. Vérifie le panneau Buddy.':'Zone tracking is unavailable. Check the Buddy panel.';
+}
+
 /** Explicit dictation command. Never extract persistent facts from model output or screenshots. */
 export function poeJournalEntry(text:string){
   const match=text.trim().match(/^(?:add to (?:my |the )?journal|journal entry|note dans (?:mon |le )?journal|ajoute au journal)[\s,:-]+(.{1,600})$/iu);
@@ -57,34 +81,12 @@ export function poeDeltas(a:PoeSnapshot,b:PoeSnapshot){
     return [{stat,from,to,change:Math.round((to-from)*100)/100}];
   });
 }
-export const campaign = [
-  [1,'beira','Clearfell','Beira','Cold resistance'],
-  [1,'crowbell','Hunting Grounds','Crowbell','Passive points'],
-  [1,'mist','Freythorn','King in the Mists','30 Spirit'],
-  [1,'lute','Ogham Farmlands','Return the lute to Una','Passive points'],
-  [1,'renly','Ogham Village','Bring Renly his tools','Salvage bench'],
-  [1,'candle','Ogham Manor','Candlemass','Maximum life'],
-  [2,'kabala','Keth','Kabala','Passive points'],
-  [2,'relic','Valley of the Titans','Medallion at the pedestal','Charm upgrade'],
-  [2,'letter','Deshar','Final Letter','Passive points'],
-  [2,'sisters','Spires of Deshar','Sisters of Garukhan','Lightning resistance'],
-  [3,'silver','Jungle Ruins','Mighty Silverfist','Passive points'],
-  [3,'blackjaw',"Jiquani's Machinarium",'Blackjaw','Fire resistance'],
-  [3,'azak','Azak Bog','Ignagduk','Spirit'],
-  [3,'sacrifice','Aggorat','Blood Sacrifice','Passive points'],
-  [4,'hartlin',"Journey's End",'Hartlin','Passive points'],
-  [4,'yama','Halls of the Dead','Yama','Passive points'],
-] as const;
-export function checkpoints(state:PoeState){
-  return campaign.filter(([act])=>act===state.act).map(([,id,zone,objective,reward])=>({
-    id,zone,objective,reward,confirmed:state.completed.includes(id)
-  }));
-}
+export { campaign, checkpoints } from './poeCampaign';
 export function rangerAdvice(state:PoeState,version:string,level=state.level??state.current?.level){
   const patch=/^1\.0(?:\.\d+[a-z]?)?$/.test(version.trim());
   const stage=state.phase==='ice'?'Ice Shot confirmed by player':state.phase==='lightning'?'Lightning confirmed by player':
     !level?'Stage unknown':level<31?'Early campaign, check actual gems':level<58?'Swap checkpoint, verify before switching':'Late guide checkpoint. Verify campaign progress separately';
-  return {stage,patch:patch?'1.0 lists Ice Shot at tier 5. Level 31 is the older guide checkpoint, never a hard unlock. Check the gemcutting panel.':'Different or unknown patch. Verify availability and mechanics online.',
+  return {stage,patch:patch?'1.0 lists Ice Shot at tier 5, minimum level 14 and 28 Dex. Level 31 is the older guide checkpoint, never a hard unlock.':'Different or unknown patch. Verify availability and mechanics online.',
     next:state.phase==='ice'?'Check mark, freeze reliability and Snipe timing before spending on damage.':
     level&&level<16?'Prioritize a bow upgrade. Save scarce crafting currency for a promising base.':
     'Prepare Mark, Salvo, Herald of Ice, Snipe, supports and attributes. Keep the lightning setup until the new one works.'};

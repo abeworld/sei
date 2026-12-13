@@ -590,6 +590,8 @@ export interface BackseatTick {
   sessionId?: string;
   /** Explicit text follow-up: do not attach images or shared game audio. */
   conversationOnly?: boolean;
+  fromSpeech?: boolean;
+  speechTiming?: { micMs:number; sttMs:number };
   /** Explicit region inspection waits for the result; normal capture ticks stay nonblocking. */
   awaitOutcome?: boolean;
   captureUnavailable?: boolean;
@@ -657,6 +659,8 @@ export interface BackseatTick {
 /** A line in the overlay's mini chat: the companion's, or the player's own. */
 export interface BackseatLine {
   id: string;
+  /** Groups the parts of a single PoE reply, including unsolicited reminders. */
+  turnTag?: string;
   text: string;
   at: number;
   /** Set when this is the player's own typed line. Absent = the companion. */

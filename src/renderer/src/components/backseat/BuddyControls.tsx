@@ -18,9 +18,10 @@ import { useUiStore } from '../../lib/stores/useUiStore';
 import { BUDDY_DEFAULTS, type BuddyConfig, type BuddyDiagnostics, type BuddyResearch } from '@shared/buddyPolicy';
 import {BUDDY_KNOWLEDGE_PACKS, matchBuddyKnowledgePack, type BuddyKnowledgeManifest} from '@shared/buddyKnowledge';
 import {buddyKnowledgeContext} from '@shared/buddyLocalContext';
-export function BuddyControls({ characterId, initiallyOpen = false }: {
+export function BuddyControls({ characterId, initiallyOpen = false, compact = false }: {
     characterId: string;
     initiallyOpen?: boolean;
+    compact?: boolean;
 }): React.ReactElement {
     const cfg = useBuddyStore(s => s.configs[characterId]);
     const error = useBuddyStore(s => s.error);
@@ -29,6 +30,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const watching=useBackseatStore(s=>s.sharingFor)===characterId;
     const sharing=useBackseatStore(s=>!!s.sharingFor||s.starting||!!s.watch);
     const poeSession=useBackseatStore(s=>s.poeSession);
+    const shareError=useBackseatStore(s=>s.error);
     const [area,setArea]=useState<BuddyDiagnostics['poeArea']>();
     const [inspection,setInspection]=useState<BuddyDiagnostics['inspection']>();
     const microphone = useUiStore(s => s.callMuted);
@@ -102,10 +104,35 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
     const exportFeedback = async () => { const {research:_research,poeArea:_area,...diagnostic} = await sei.buddyDiagnostics(characterId); const blob = new Blob([JSON.stringify({ version: 1, diagnostic, preferences: { sociability: c.sociability, advice: c.advice, focus: c.focus } }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = 'buddy-feedback.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Export contains diagnostic metadata only; no screenshots, transcript, notes, research sources or credentials.'); };
     const label: React.CSSProperties = { display: 'grid', gap: 4, margin: '8px 0' };
     const control: React.CSSProperties = { padding: 6, color: 'inherit', background: '#252a36', border: '1px solid #687080', borderRadius: 5 };
-    return <aside aria-label="Buddy companion controls" style={{ position: 'absolute', right: 16, top: 64, zIndex: 25, maxWidth: 380, width: 'calc(100% - 32px)', color: '#f5f5fa', fontSize: 13 }}>
- <button style={control} onClick={() => setOpen(!open)} aria-expanded={open}>Buddy {c.focus ? ' · Focus' : ''} {held ? ' · Talking' : ''} {open ? '▴' : '▾'}</button>
- {showActivity&&<BuddyActivityStatus activity={activity} preparing={preparing} available={statusAvailable} onStop={stopAnswer}/>}
- {open && <div style={{ padding: 14, background: '#171c28f5', border: '1px solid #687080', borderRadius: 8, maxHeight: '70vh', overflowY: 'auto' }}>
+    return <aside aria-label="Buddy companion controls" style={compact ? undefined : { position: 'absolute', right: 16, top: 64, zIndex: 25, maxWidth: 380, width: 'calc(100% - 32px)', color: '#f5f5fa', fontSize: 13 }}>
+ {compact ? <>
+    <div className="bg-title">
+      <h1>{profile?.id==='generic' && profile.title==='Generic / unfamiliar game' ? 'Other game' : profile?.title || 'Game call'}</h1>
+      <button onClick={()=>setOpen(!open)} aria-expanded={open}>{open?'Back to call':'Advanced'}</button>
+    </div>
+    {!open && <div className="bg-strip">
+      {profile?.poe2 ? <span>{profile.poe2.guide?'Ice Shot / Snipe Ranger':'Custom build'}{profile.poe2.name?' / '+profile.poe2.name:''}</span> :
+        <span>{watching ? 'Sharing '+source : 'Voice only'}</span>}
+      {microphone && <strong>Mic muted</strong>}
+      {outputMuted && <strong>Audio muted</strong>}
+      {c.pushToTalk && <button aria-pressed={held} onClick={()=>useBuddyStore.setState({pttHeld:!held})}>{held?'Finish talking':'Push to talk'}</button>}
+      <button disabled={!c.enabled} aria-pressed={c.focus} onClick={focus}>{c.focus?'Focus on':'Focus'}</button>
+    </div>}
+  </> :  <button style={control} onClick={() => setOpen(!open)} aria-expanded={open}>Buddy {c.focus ? ' · Focus' : ''} {held ? ' · Talking' : ''} {open ? '▴' : '▾'}</button>}
+  {showActivity&&(!compact||preparing||!statusAvailable||activity?.generation&&activity.generation!=='idle')&&<BuddyActivityStatus activity={activity} preparing={preparing} available={statusAvailable} onStop={stopAnswer}/>}
+
+ {compact && !open && <>
+   {!profile?.poe2 && <>
+     {shareError && <p role="alert">{shareError}</p>}
+     {watching && <GameSessionBrief profile={profile} disabled={!live||quickPending||preparing} onHelp={kind=>void quickHelp(kind)} onEdit={()=>setOpen(true)}/>}
+     {!watching && live && <p>Use the screen button below to share a game window for visual help.</p>}
+   </>}
+   {notice && <p role="status">{notice}</p>}
+   {error && <p role="alert">{error}</p>}
+   <ResearchSources research={research}/>
+ </>}
+ {compact && profile?.poe2 && <div hidden={open}><PoePanel compact key={profile.id} id={characterId} profile={profile} live={live} enabled={c.enabled} inspection={inspection} area={area} update={updateProfile}/></div>}
+ {open && <div style={compact ? { padding: 14 } : { padding: 14, background: '#171c28f5', border: '1px solid #687080', borderRadius: 8, maxHeight: '70vh', overflowY: 'auto' }}>
  <label style={label}><span><input type="checkbox" disabled={!!poeSession} checked={c.enabled} onChange={e => save({ enabled: e.target.checked })}/> Buddy V1 experiment</span></label>
  <p>View: {source ?? 'not sharing'} · Mic: {microphone ? 'muted' : c.pushToTalk && !held ? 'closed (push-to-talk)' : 'open'} · Buddy audio: {outputMuted ? 'muted' : 'on'}</p>
  <button style={control} disabled={!c.enabled} onClick={focus}>{c.focus ? 'Release focus' : 'Focus'} (Ctrl+Alt+F)</button>{' '}
@@ -114,7 +141,7 @@ export function BuddyControls({ characterId, initiallyOpen = false }: {
    const ranger=newRanger(crypto.randomUUID());
    save({enabled:true,selectedProfileId:ranger.id,profiles:[...c.profiles,ranger]});
  }}>{profile?.poe2?'New PoE 2 character':'PoE 2 · Ice Shot / Snipe Ranger'}</button>
- {profile?.poe2&&<PoePanel key={profile.id} id={characterId} profile={profile} live={live} enabled={c.enabled} inspection={inspection} area={area} update={updateProfile}/>}
+ {!compact&&profile?.poe2&&<PoePanel key={profile.id} id={characterId} profile={profile} live={live} enabled={c.enabled} inspection={inspection} area={area} update={updateProfile}/>}
  <GameSessionBrief profile={profile} disabled={!c.enabled||!live||!watching||quickPending||preparing} onHelp={kind=>void quickHelp(kind)} onEdit={()=>{profileEditor.current?.scrollIntoView({block:'start'});profileEditor.current?.focus({preventScroll:true});}}/>
  <TranscriptCorrection characterId={characterId}/>
  <label style={label}>Inspection question<input style={control} value={question} maxLength={1000} onChange={e => setQuestion(e.target.value)}/></label>

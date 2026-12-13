@@ -39,6 +39,7 @@ vi.mock('./elevenLabsKeyStore', () => ({
 }));
 
 import {
+  poeVoiceTts,
   voiceTts,
   voiceTtsStream,
   voicePreviewAvailable,
@@ -53,6 +54,9 @@ import {
 } from './tts';
 import type { TtsStreamEvent, TtsNotice } from './tts';
 import { ownVoiceStandInId } from './voiceAssign';
+import { NO_VOICE_ID } from '../../shared/voiceIds';
+import * as gpu from './buddyQwen';
+import * as fallback from './poeSpeech';
 
 const VOICE = VOICES[0].id;
 const CHAR = { id: 'c1', name: 'Testy' };
@@ -84,6 +88,105 @@ afterEach(() => {
 function okAudio(): Response {
   return new Response(new Uint8Array([9, 9, 9]), { status: 200 });
 }
+
+describe('Buddy local speech override', () => {
+  it('breaks long replies at natural pauses without losing words or splitting decimal numbers', () => {
+    const first = 'Stick with Lightning Arrow until your cold setup is ready.';
+    const second = 'The bow has 1.65 attacks per second and adds 15 to 25 cold damage.';
+    expect(gpu.qwenSpeechParts(first + ' ' + second)).toEqual([first,second]);
+    const long = 'Garde ton arc et vérifie ta résistance au froid '.repeat(7).trim();
+    const parts = gpu.qwenSpeechParts(long);
+    expect(parts.every(part => part.length <= 110)).toBe(true);
+    expect(parts.join(' ')).toBe(long);
+    expect(gpu.qwenSpeechParts('Keep Ice Shot.')).toEqual(['Keep Ice Shot.']);
+  });
+
+  beforeEach(() => {
+    vi.stubEnv('SEI_BUDDY_V1', '1');
+    vi.stubEnv('SEI_BUDDY_QWEN', '1');
+    mockResolveTtsRoute.mockClear();
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('uses the GPU for call clips, legacy streaming callers and previews without resolving a paid route', async () => {
+    const wav = new ArrayBuffer(16);
+    const render = vi.spyOn(gpu, 'qwenClip').mockResolvedValue(wav);
+    const args = {characterId:'c1', text:'You have +35% cold resistance and 120 ES.'};
+    expect(await voiceTts(args)).toBe(wav);
+    expect(render.mock.calls[0][0]).toEqual({language:'English', text:'You have plus 35 percent cold resistance and 120 energy shield.'});
+    const sink = vi.fn();
+    const {streamId} = await voiceTtsStream(args, sink);
+    expect(sink).toHaveBeenCalledWith({streamId,chunk:wav});
+    expect(await voicePreviewTts({})).toBe(wav);
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockResolveTtsRoute).not.toHaveBeenCalled();
+  });
+
+  it('uses Windows while warming and switches back on the next sentence', async () => {
+    const ctx = {active: () => true, cooldown: {until:0, reason:''}, report:vi.fn()};
+    const args = {characterId:'c1', text:'Tu as **35%** de résistance au froid.'};
+    const wav = new ArrayBuffer(8);
+    const render = vi.spyOn(gpu, 'qwenClip').mockRejectedValueOnce(new Error('VOICE_QWEN_WARMING')).mockResolvedValue(wav);
+    const windows = vi.spyOn(fallback, 'windowsVoice').mockResolvedValue(new ArrayBuffer(4));
+    expect((await voiceTts(args, ctx)).byteLength).toBe(4);
+    expect(ctx.report).toHaveBeenCalledWith('windows','QWEN_WARMING');
+    expect(await voiceTts(args, ctx)).toBe(wav);
+    expect(ctx.report).toHaveBeenCalledWith('restored','OK');
+    expect(render.mock.calls[0][0].language).toBe('French');
+    expect(windows).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockResolveTtsRoute).not.toHaveBeenCalled();
+  });
+
+  it('keeps silent companions silent even with local speech enabled', async () => {
+    mockGetCharacter.mockResolvedValue({...CHAR,metadata:{voiceId:NO_VOICE_ID}});
+    const render = vi.spyOn(gpu,'qwenClip');
+    await expect(voiceTts({characterId:'c1',text:'Hi'})).rejects.toThrow('VOICE_DISABLED');
+    expect(render).not.toHaveBeenCalled();
+  });
+
+  it('returns a cancellation when Qwen finishes after a new question, without fallback or a rejected IPC call', async () => {
+    const ctx = {active: vi.fn(() => true), cooldown: {until:0, reason:''}, report:vi.fn()};
+    const args = {characterId:'c1', text:'Previous answer.'};
+    const render = vi.spyOn(gpu, 'qwenClip').mockImplementationOnce(async () => {
+      ctx.active.mockReturnValue(false);
+      throw new Error('VOICE_STALE');
+    }).mockResolvedValue(new ArrayBuffer(16));
+    const windows = vi.spyOn(fallback, 'windowsVoice').mockResolvedValue(new ArrayBuffer(4));
+    await expect(poeVoiceTts(args, ctx)).resolves.toBeNull();
+    await expect(poeVoiceTts(args, ctx)).resolves.toBeNull();
+    await expect(poeVoiceTts(args, undefined)).resolves.toBeNull();
+    expect(render).toHaveBeenCalledTimes(1);
+    expect(windows).not.toHaveBeenCalled();
+    expect(ctx.report).not.toHaveBeenCalled();
+    ctx.active.mockReturnValue(true);
+    expect((await poeVoiceTts({...args,text:'New answer.'}, ctx))?.byteLength).toBe(16);
+  });
+
+  it('does not replay the line in Windows after Qwen has already sent audio', async () => {
+    const ctx = {active: () => true, cooldown: {until:0, reason:''}, report:vi.fn(), onChunk:vi.fn()};
+    vi.spyOn(gpu,'qwenClip').mockImplementationOnce(async (_line,_active,out)=>{
+      out?.onChunk?.(new ArrayBuffer(16));
+      throw new Error('VOICE_QWEN_TIMEOUT');
+    });
+    const windows=vi.spyOn(fallback,'windowsVoice');
+    await expect(poeVoiceTts({characterId:'c1', text:'Test.'},ctx)).rejects.toThrow('VOICE_QWEN_TIMEOUT');
+    expect(ctx.onChunk).toHaveBeenCalledTimes(1);
+    expect(windows).not.toHaveBeenCalled();
+  });
+
+  it('still rejects when both local voices genuinely fail', async () => {
+    const ctx = {active: () => true, cooldown: {until:0, reason:''}, report:vi.fn()};
+    vi.spyOn(gpu, 'qwenClip').mockRejectedValue(new Error('VOICE_QWEN_FAILED'));
+    vi.spyOn(fallback, 'windowsVoice').mockRejectedValue(new Error('VOICE_WINDOWS_FAILED'));
+    await expect(poeVoiceTts({characterId:'c1', text:'Hi'}, ctx)).rejects.toThrow('VOICE_WINDOWS_FAILED');
+    expect(ctx.report).toHaveBeenCalledWith('fallback-failed','QWEN_FAILED');
+  });
+});
 
 describe('voiceTts', () => {
   it('proxy path: posts to /tts/speech with Bearer JWT + voice_id', async () => {

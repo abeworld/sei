@@ -26,7 +26,8 @@ import { useUiStore } from '../lib/stores/useUiStore';
 import { resolvedScheme } from '../lib/theme';
 import { useDataStore } from '../lib/stores/useDataStore';
 import { useVoiceStore } from '../lib/stores/useVoiceStore';
-import { useBackseatStore } from '../lib/stores/useBackseatStore';
+import { useBuddyStore } from '../lib/stores/useBuddyStore';
+import { startPoeSession, useBackseatStore } from '../lib/stores/useBackseatStore';
 import { BuddyControls } from '../components/backseat/BuddyControls';
 import { ShareWaiting } from '../components/backseat/ShareWaiting';
 import { useAuthStore } from '../lib/stores/useAuthStore';
@@ -98,9 +99,10 @@ type InstallGate = 'checking' | 'consent' | 'installing' | 'failed' | 'ready';
 
 export interface VoiceCallScreenProps {
   characterId: string;
+  buddyProfileId?: string;
 }
 
-export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.ReactElement {
+export function VoiceCallScreen({ characterId, buddyProfileId }: VoiceCallScreenProps): React.ReactElement {
   const t = useT();
   const navigate = useUiStore((s) => s.navigate);
   const characters = useDataStore((s) => s.characters);
@@ -250,6 +252,20 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
 
   // Screen share (260803). While it runs, this window shows the picture and the
   // people shrink to a strip under it, the same demotion the game surfaces do.
+  const game = useBuddyStore(s => {
+    const config = s.configs[characterId];
+    return buddyProfileId && config?.enabled ? config.profiles.find(p => p.id === config.selectedProfileId) : undefined;
+  });
+  const launched = useRef(false);
+  useEffect(() => {
+    // Only the explicit game-picker intent may start a manual PoE session.
+    // A stopped session, ordinary call or restored view must stay stopped.
+    if (!buddyProfileId || launched.current || status !== 'live' || !game ||
+        useVoiceStore.getState().callCharacterId !== characterId) return;
+    launched.current = true;
+    if (game.id === buddyProfileId && game.poe2) void startPoeSession(characterId);
+  }, [status, game, buddyProfileId, characterId]);
+
   const shareStream = useBackseatStore((s) => s.stream);
   const shareSourceName = useBackseatStore((s) => s.sourceName);
   // 261004: an auto-share watch waiting for its game's window holds the same
@@ -392,7 +408,7 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
                 )}
               </p>
               <div className={styles.installActions}>
-                <Button kind="ghost" onClick={() => navigate({ kind: 'chat', characterId })}>
+                <Button kind="ghost" onClick={() => navigate(buddyProfileId ? {kind:'home'} : { kind: 'chat', characterId })}>
                   {t('Not now')}
                 </Button>
                 <Button kind="primary" onClick={handleInstall}>
@@ -421,7 +437,7 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
                 {t("The voice module couldn't be downloaded. Check your connection and try again.")}
               </p>
               <div className={styles.installActions}>
-                <Button kind="ghost" onClick={() => navigate({ kind: 'chat', characterId })}>
+                <Button kind="ghost" onClick={() => navigate(buddyProfileId ? {kind:'home'} : { kind: 'chat', characterId })}>
                   {t('Back')}
                 </Button>
                 <Button kind="primary" onClick={handleInstall}>
@@ -490,6 +506,50 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
       </div>
     </div>
   ) : null;
+
+  const voiceFallback = sttFallbackPrompt ? (
+        <div className={styles.fallbackPrompt} role="status">
+          <p className={styles.fallbackText}>
+            {t(
+              'Voice recognition hiccup. Install the local backup model so calls keep working offline?',
+            )}
+          </p>
+          <div className={styles.fallbackActions}>
+            <Button kind="quiet" size="sm" onClick={dismissSttFallback}>
+              {t('Not now')}
+            </Button>
+            <Button kind="primary" size="sm" onClick={() => void acceptSttFallback()}>
+              {t('Install')}
+            </Button>
+          </div>
+        </div>
+      ) : null;
+  if (buddyProfileId) return (
+    <section className="buddy-game buddy-call">
+      {installOverlay}
+      <header className="bg-nav">
+        <strong>{companionName}</strong>
+        <span role="status" className={status === 'live' ? 'bg-live' : ''}>
+          {status === 'idle' ? (dialedRef.current ? 'Call ended' : 'Getting ready...') :
+            status === 'live' && !reconnecting ? (userSpeaking ? 'Listening' : speakingId ? 'Speaking' : 'In call') + '  ' + subtitle : subtitle}
+        </span>
+      </header>
+      <div className="bg-scroll">
+        <div className="bg-content">
+          {callNotice && <p role="status">{callNotice}</p>}
+          {voiceFallback}
+          {captionsOn && <div aria-live="polite">
+            {lastSpoken && <p>{lastSpoken}</p>}
+            {lastHeard && <p>{t('You: {text}', {text:lastHeard})}</p>}
+          </div>}
+          <BuddyControls characterId={characterId} compact />
+        </div>
+      </div>
+      <footer>
+        <CallControls onArt hideShare={!!game?.poe2} onHangUp={() => navigate({kind:'home'})}/>
+      </footer>
+    </section>
+  );
 
   return (
     <div className={styles.root}>
@@ -760,27 +820,7 @@ export function VoiceCallScreen({ characterId }: VoiceCallScreenProps): React.Re
         </p>
       ) : null}
 
-      {/* Cloud-STT hiccup on a model-less call: a non-blocking offer to install
-          the local backup. Accepting persists stt_local_fallback and starts the
-          download (applies from the next call); dismissing hides it for the
-          rest of this call (the prompt only fires once per call). */}
-      {sttFallbackPrompt ? (
-        <div className={styles.fallbackPrompt} role="status">
-          <p className={styles.fallbackText}>
-            {t(
-              'Voice recognition hiccup. Install the local backup model so calls keep working offline?',
-            )}
-          </p>
-          <div className={styles.fallbackActions}>
-            <Button kind="quiet" size="sm" onClick={dismissSttFallback}>
-              {t('Not now')}
-            </Button>
-            <Button kind="primary" size="sm" onClick={() => void acceptSttFallback()}>
-              {t('Install')}
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      {voiceFallback}
 
       <BuddyControls characterId={characterId}/>
 

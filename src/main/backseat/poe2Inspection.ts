@@ -22,7 +22,7 @@ Get-Process -Name 'PathOfExile*' -ErrorAction SilentlyContinue |
   return {file:join(dirname(result.exe),'logs','Client.txt'),pid:Number(result.pid),started:String(result.started)};
 }
 
-// This fixed Windows helper is invoked only by the main process hotkey. No stream,
+// Fixed helper for the main process hotkey or an explicit voice request. No stream,
 // desktop picker, second capture, clipboard, disk image, or renderer capture API.
 const script=String.raw`
 $ErrorActionPreference='Stop'

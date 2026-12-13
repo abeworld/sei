@@ -32,9 +32,9 @@ const h = vi.hoisted(() => ({
   webGate: null as null | {promise:Promise<void>;release:()=>void},
 }));
 
-vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' } }));
+vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp' },clipboard:{readText:vi.fn()} }));
 vi.mock('../analytics', () => ({ capture: () => {}, captureSurfaceError: () => {}, surfaceErrorClass: () => 'x' }));
-vi.mock('./buddyStore', () => ({ readBuddyConfig: vi.fn(async () => ({enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]})), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
+vi.mock('./buddyStore', () => ({ readPoeCheckpoint:async()=>undefined,writePoeCheckpoint:async()=>{},readBuddyConfig: vi.fn(async () => ({enabled:true,webLookup:true,sociability:'balanced',advice:'on-request',trivia:true,clips:false,focus:false,pushToTalk:false,selectedProfileId:'generic',profiles:[{id:'generic',title:'Generic',version:'',spoilers:'hints-first',notes:''}]})), writeBuddyConfig: async (_id:string,c:unknown)=>c }));
 vi.mock('../paths', () => ({ paths: { memoryDir: () => '/nonexistent/sei-test-memory' } }));
 vi.mock('../configStore', () => ({ loadConfig: async () => ({}) }));
 vi.mock('../characterStore', () => ({
@@ -100,9 +100,9 @@ vi.mock('../../bot/web/webTools.js',async original=>{const actual=await original
 import { buddyDelivery, buddyFocus, buddyGet, buddySet, buddyDiagnostics } from './buddyService';
 import {newRanger,POE_SOURCE} from '../../shared/poe2';
 import {readBuddyConfig} from './buddyStore';
-import {inspectPoeWindow} from './poe2Inspection';
+import {inspectPoeWindow,runningPoeClient} from './poe2Inspection';
 vi.mock('./poe2Inspection',()=>({inspectPoeWindow:vi.fn(),runningPoeClient:vi.fn().mockRejectedValue(new Error('No game in test'))}));
-import { inspectPoeShortcut,endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
+import { wasPoeCall,setPoeTracker,inspectPoeShortcut,endBackseat, handleTick, initBackseatService, interruptBackseat, startBackseat } from './backseatService';
 
 const CH = 'sui';
 let now = 2_000_000;
@@ -135,6 +135,133 @@ describe('integrated Buddy persistence and cancellation', () => {
   initBackseatService({pushChatMessage:(_c,m,speech)=>{if(m.role==='companion'){h.said.push(m.text);h.timeline.push(`said:${m.text}`);h.speech.push({text:m.text,id:speech?.buddy?.turnId??'',ambientCapturedAt:speech?.ambientCapturedAt});}},pushState:()=>{},pushLine:()=>{},requestClip:()=>{},isCallActive:()=>true});
  });
  afterEach(async()=>{h.appendGate?.release();h.companionGate?.release();await endBackseat(CH);vi.useRealTimers();});
+ it('retries automatic tracking after a missing client and cancels retries on stop',async()=>{
+   vi.useRealTimers();
+   vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+   vi.mocked(runningPoeClient).mockClear();
+   const p=newRanger('ice');
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   await vi.dynamicImportSettled();
+   expect(buddyDiagnostics(CH).poeArea?.state).toBe('reconnecting');
+   await vi.advanceTimersByTimeAsync(30_000);
+   await vi.dynamicImportSettled();
+   expect(runningPoeClient).toHaveBeenCalledTimes(2);
+   await setPoeTracker(CH,sessionId!,false);
+   await vi.advanceTimersByTimeAsync(60_000);
+   expect(runningPoeClient).toHaveBeenCalledTimes(2);
+   expect(buddyDiagnostics(CH).poeArea).toBeUndefined();
+ });
+ it('replays the lost voice exchange without a model and keeps the unheard question open',async()=>{
+   const p=newRanger('ice');
+   p.poe2!.autoArea=false;p.poe2!.phase='lightning';
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const say=async(text:string,delivery:'completed'|'stalled'='completed')=>{
+     expect(await handleTick({characterId:CH,sessionId,kind:'user',text,fromSpeech:true,capturedAt:Date.now(),grid:'',frameAges:[]})).toBe('spoke');
+     await buddyDelivery(CH,h.speech.at(-1)!.id,delivery);
+     return h.said.at(-1);
+   };
+   expect(await say("Now it's only to use concentrated area on the air-out of the door.")).toContain('Herald of Thunder fifth');
+   expect(await say('I need more intelligence to be able to actually do this. How can I get more intelligence?','stalled')).toContain('rings');
+   expect(await say('Hello, are you there?')).toContain('heard you');
+   expect(await say('Where did we leave off?')).toContain('Still open, finding more Intelligence. Before that, Herald of Thunder');
+   await say('How can I get more Intelligence?');
+   expect(await say('Where did we leave off?')).toContain('Last topic, finding more Intelligence');
+   expect(h.fullRequests).toEqual([]);
+ });
+ it('bounds a stuck model, responds to a voice check and rejects late audio',async()=>{
+   const p=newRanger('ice');p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   vi.useRealTimers();vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+   let release!:()=>void;
+   h.modelGate={promise:new Promise<void>(r=>release=r),release};
+   const q:BackseatTick={characterId:CH,sessionId,kind:'user',text:'Review my build',capturedAt:Date.now(),grid:'',frameAges:[]};
+   const pending=handleTick(q);
+   await vi.waitFor(()=>expect(h.fullRequests).toHaveLength(1));
+   await vi.advanceTimersByTimeAsync(70_000);
+   expect(await pending).toBe('failed');
+   expect(await handleTick({...q,text:'Are you there?'})).toBe('spoke');
+   release();await vi.advanceTimersByTimeAsync(10);
+   expect(h.said).toEqual(["I'm here. I heard you."]);
+ });
+ it('opens from a local milestone, then protects the PoE call from both hangup orders',async()=>{
+   vi.useRealTimers();
+   vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout','setInterval','clearInterval']});
+   const p=newRanger('ice');p.poe2!.autoArea=false;p.poe2!.phase='lightning';p.poe2!.level=14;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),advice:'occasional',selectedProfileId:p.id,profiles:[p]});
+   const begin=Date.now();
+   await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   await vi.advanceTimersByTimeAsync(4000);
+   expect(h.said[0]).toContain('28 Dexterity');
+   await buddyDelivery(CH,h.speech[0].id,'completed');
+   await vi.advanceTimersByTimeAsync(80_000);
+   expect(h.said).toHaveLength(1);
+   expect(wasPoeCall(CH,begin,Date.now())).toBe(true);
+   await endBackseat(CH);
+   expect(wasPoeCall(CH,begin,Date.now())).toBe(true);
+   expect(wasPoeCall(CH,Date.now()+1,Date.now()+1000)).toBe(false);
+   expect(h.fullRequests).toEqual([]);
+ });
+ it('only a just-heard reward can be confirmed without a name',async()=>{
+   const p=newRanger('ice');
+   p.poe2!.autoArea=false;
+   p.poe2!.act=2;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const say=async(text:string,delivery:'completed'|'interrupted'='completed')=>{
+     await handleTick({characterId:CH,sessionId,kind:'user',text,capturedAt:Date.now(),grid:'',frameAges:[]});
+     await buddyDelivery(CH,h.speech.at(-1)!.id,delivery);
+   };
+   const claimed=async()=>(await buddyGet(CH)).profiles[0].poe2!.completed;
+   await say('What did I miss?','interrupted');
+   await say('I already got that one.');
+   expect(await claimed()).toEqual([]);
+   await say('What did I miss?');
+   vi.setSystemTime(Date.now()+91_000);
+   await say('I already got that one.');
+   expect(await claimed()).toEqual([]);
+   await say('What did I miss?');
+   await setPoeTracker(CH,sessionId!,'auto');
+   await say('I already got that one.');
+   expect(await claimed()).toEqual([]);
+   await say('What did I miss?');
+   await say('Je l’ai déjà.');
+   expect(await claimed()).toEqual(['mist']);
+   await say('Annule Freythorn.');
+   expect(await claimed()).toEqual([]);
+   expect(h.fullRequests).toEqual([]);
+ });
+ it('streams simple PoE recaps without tools and keeps strategy and research on the deep route',async()=>{
+   const p=newRanger('ice');
+   p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const ask=(text:string)=>handleTick({characterId:CH,sessionId,kind:'user',text,capturedAt:Date.now(),grid:'',frameAges:[]});
+   for(const question of ['What is our plan?', 'Rappelle-moi le plan.']){
+     await ask(question);
+     expect(h.routes.at(-1)).toEqual({});
+     expect(h.fullRequests.at(-1)?.tools??[]).toHaveLength(0);
+   }
+   for(const question of ['What is our plan for Ice Shot?', 'Look this up online: Ice Shot']){
+     await ask(question);
+     expect(h.routes.at(-1)).toMatchObject({reasoning:'deep'});
+     expect(h.fullRequests.at(-1)?.tools?.length).toBeGreaterThan(0);
+   }
+ });
+ it('a manual level correction supersedes the earlier spoken level in strategy advice',async()=>{
+   const p=newRanger('ice');
+   p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const q:BackseatTick={characterId:CH,sessionId,kind:'user',text:'I am level 15. Review my build',capturedAt:now,grid:'',frameAges:[]};
+   await handleTick(q);
+   expect(h.contents.at(-1)?.at(-1)?.text).toContain('"reportedLevel":15');
+   await buddySet(CH,{...await buddyGet(CH),profiles:[{...p,poe2:{...p.poe2,level:25}}]});
+   await handleTick({...q,text:'Review my build'});
+   expect(h.contents.at(-1)?.at(-1)?.text).toContain('"reportedLevel":25');
+ });
  it('paces local PoE reminders, respects focus, and stops without model or image requests',async()=>{
    vi.useRealTimers();
    vi.useFakeTimers({toFake:['Date','setInterval','clearInterval']});
@@ -146,21 +273,24 @@ describe('integrated Buddy persistence and cancellation', () => {
    expect(h.said).toEqual([]);
    await vi.advanceTimersByTimeAsync(1);
    expect(h.said).toEqual(['Quick reminder of the plan. Reach Ogham Village']);
-   await buddyDelivery(CH,h.speech[0].id,'completed');
+   await buddyDelivery(CH,h.speech[0].id,'discarded');
+   await vi.advanceTimersByTimeAsync(360_000);
+   expect(h.said[1]).toBe(h.said[0]);
+   await buddyDelivery(CH,h.speech[1].id,'completed');
    await buddyFocus(CH,true);
    await vi.advanceTimersByTimeAsync(600_000);
-   expect(h.said).toHaveLength(1);
+   expect(h.said).toHaveLength(2);
    await buddyFocus(CH,false);
    await vi.advanceTimersByTimeAsync(30_000);
-   expect(h.said[1]).toContain('Ice Shot');
-   await buddyDelivery(CH,h.speech[1].id,'completed');
+   expect(h.said[2]).toContain('Ice Shot');
+   await buddyDelivery(CH,h.speech[2].id,'completed');
    await endBackseat(CH);
    await vi.advanceTimersByTimeAsync(900_000);
-   expect(h.said).toHaveLength(2);
+   expect(h.said).toHaveLength(3);
    expect(h.fullRequests).toEqual([]);
    expect(inspectPoeWindow).not.toHaveBeenCalled();
  });
- it('only a manual hotkey can supply one frozen image to one PoE question',async()=>{
+ it('uses a frozen hotkey image for just one PoE question',async()=>{
    const p=newRanger('ice');
    vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
    const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
@@ -182,6 +312,77 @@ describe('integrated Buddy persistence and cancellation', () => {
    await buddySet(CH,{...await buddyGet(CH),profiles:[{...p,version:'1.1'}]});
    await handleTick(q);
    expect(h.contents.at(-1)?.some(b=>b.type==='image')).toBe(false);
+ });
+ it('defaults voice inspection on, respects opt-out and drops failed captures locally',async()=>{
+   const p=newRanger('ice');p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const q:BackseatTick={characterId:CH,sessionId,kind:'user',text:'SEI, look at my screen.',fromSpeech:true,capturedAt:now,grid:'',frameAges:[]};
+   const capture=vi.mocked(inspectPoeWindow).mockClear();
+   expect((await buddyGet(CH)).profiles[0].poe2!.voiceInspect).toBe(true);
+   await buddySet(CH,{...await buddyGet(CH),profiles:[{...p,poe2:{...p.poe2,voiceInspect:false}}]});
+   await handleTick(q);
+   await buddySet(CH,{...await buddyGet(CH),profiles:[{...p,poe2:{...p.poe2,voiceInspect:true}}]});
+   await handleTick({...q,fromSpeech:false});
+   await handleTick({...q,conversationOnly:true});
+   await handleTick({...q,text:'Do not look at my screen'});
+   expect(capture).not.toHaveBeenCalled();
+   capture.mockResolvedValueOnce({frozen:true,dataUrl:'data:image/jpeg;base64,AAAA',capturedAt:now,width:100,height:100});
+   await handleTick(q);
+   await handleTick({...q,text:'What do you think?'});
+   expect(h.contents.map(row=>row.filter(b=>b.type==='image').length)).toEqual([0,0,0,0,1,0]);
+   capture.mockRejectedValueOnce(Error('wrong window'));
+   await handleTick(q);
+   expect(h.said.at(-1)).toContain('No image captured');
+   expect(h.contents).toHaveLength(6);
+ });
+ it('explains missed armour requests locally and recovers from a failed hotkey on the next voice command',async()=>{
+   const p=newRanger('ice');p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const ask=(text:string)=>handleTick({characterId:CH,sessionId,kind:'user',text,fromSpeech:true,capturedAt:now,grid:'',frameAges:[]});
+   const capture=vi.mocked(inspectPoeWindow).mockClear();
+   for(const question of ['You can see our screen.', 'Adjust me the screenshot of the body armor, can you tell me which one is the best?', "Is it looking or what's happening?"]){
+     await ask(question);
+     expect(h.said.at(-1)).toContain('No image attached');
+   }
+   expect(capture).not.toHaveBeenCalled();
+   expect(h.fullRequests).toHaveLength(0);
+   capture.mockRejectedValueOnce(Error('wrong window'));
+   expect(inspectPoeShortcut()).toBe(true);
+   await Promise.resolve();
+   expect(buddyDiagnostics(CH).inspection).toBe('failed');
+   capture.mockResolvedValueOnce({frozen:true,dataUrl:'data:image/jpeg;base64,AAAA',capturedAt:now,width:100,height:100});
+   await ask('Screen check, which body armor is better?');
+   expect(capture).toHaveBeenCalledTimes(2);
+   expect(buddyDiagnostics(CH).inspection).toBe('attached');
+   expect(h.contents[0].at(-1)?.text).toContain('which body armor is better?');
+   await ask('Please explain again.');
+   expect(buddyDiagnostics(CH).inspection).toBeUndefined();
+   expect(h.contents.map(row=>row.filter(b=>b.type==='image').length)).toEqual([1,0]);
+ });
+ it('keeps pasted loot private and separates a candidate from equipped gear',async()=>{
+   const {clipboard}=await import('electron');
+   const read=vi.mocked(clipboard.readText).mockReturnValueOnce('private secret').mockReturnValueOnce('Item Class: Boots\nRarity: Magic\nSecret name\n--------\nItem Level: 14\n--------\n+12 to Intelligence');
+   const p=newRanger('ice');p.poe2!.autoArea=false;
+   vi.mocked(readBuddyConfig).mockResolvedValueOnce({...await buddyGet(CH),selectedProfileId:p.id,profiles:[p]});
+   const {sessionId}=await startBackseat(CH,POE_SOURCE,'Manual','voice');
+   const say=(text:string)=>handleTick({characterId:CH,sessionId,kind:'user',text,fromSpeech:true,capturedAt:now,grid:'',frameAges:[]});
+   const sheet=async()=>(await buddyGet(CH)).profiles[0].poe2!;
+   await say('I have 23 Intelligence');
+   await say('I have Freezing Mark');
+   expect(read).not.toHaveBeenCalled();
+   expect((await sheet()).progress?.stats.Int).toBe(23);
+   await say('Check copied item');
+   expect(h.said.at(-1)).toContain('Copy a supported item');
+   await say('Check copied item');
+   expect((await sheet()).progress?.gear.Boots).toBeUndefined();
+   await say('I equipped it');
+   expect((await sheet()).progress?.gear.Boots?.values.int).toBe(12);
+   expect((await sheet()).progress?.gems['Freezing Mark']).toBe(true);
+   expect(JSON.stringify(await sheet())).not.toMatch(/secret/i);
+   expect(h.fullRequests).toEqual([]);
+   expect(read).toHaveBeenCalledTimes(2);
  });
  it('strategy routes once to deeper reasoning but trivia stays normal',async()=>{
   await startBackseat(CH,'window:1:0','Game','voice');

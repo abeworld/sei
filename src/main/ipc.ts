@@ -10,6 +10,7 @@ import { BuddyConfigSchema } from '../shared/buddyPolicy';
  *   - PATTERNS §"Zod validation at every external boundary"
  */
 import { ipcMain, BrowserWindow, app } from 'electron';
+import { buddyLocalVoice, buddyVoiceStatus } from './voice/buddyQwen';
 import { withProfileOperation } from './profile/scopedOperation';
 import { z } from 'zod';
 import {
@@ -1682,7 +1683,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
     return (await import('./backseat/buddyService')).buddyFeedback(a.characterId, a.verdict);
   });
   ipcMain.handle(IpcChannel.buddy.delivery, async (_e, raw: unknown) => {
-    const a = z.object({ characterId: IdSchema, turnId: z.string().max(100), state: z.enum(['started', 'completed', 'interrupted', 'discarded']) }).parse(raw);
+    const a = z.object({ characterId: IdSchema, turnId: z.string().max(100), state: z.enum(['started', 'completed', 'interrupted', 'discarded', 'stalled', 'synthesis', 'playback', 'muted']) }).parse(raw);
     return (await import('./backseat/buddyService')).buddyDelivery(a.characterId, a.turnId, a.state);
   });
   ipcMain.handle(IpcChannel.backseat.tick, async (_event, tickRaw: unknown) => {
@@ -1701,6 +1702,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
         captureUnavailable: z.boolean().optional(),
         awaitOutcome: z.boolean().optional(),
         conversationOnly: z.boolean().optional(),
+        fromSpeech: z.boolean().optional(),
+        speechTiming: z.object({micMs:z.number().int().min(0).max(600000),sttMs:z.number().int().min(0).max(600000)}).optional(),
         detail: z.object({
           referent: z.object({ dataUrl: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,/), capturedAt: z.number(), width: z.number().int().positive().max(2560), height: z.number().int().positive().max(2560),
             frozen: z.boolean().optional(),
@@ -1878,6 +1881,10 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // not downloaded). Forwarded to every window so the call UI can show a
   // system notice naming the better-fitting download. Wired lazily like the
   // speech pack push below.
+  ipcMain.handle(IpcChannel.voice.buddyVoice, (_event, raw: unknown) => {
+    if (!buddyLocalVoice()) throw new Error('Local Buddy voice is disabled');
+    return buddyVoiceStatus(z.enum(['Aiden','Ryan','Windows']).optional().parse(raw));
+  });
   let ttsNoticeWired = false;
   const wireTtsNotice = async (): Promise<void> => {
     if (ttsNoticeWired) return;
@@ -1889,17 +1896,34 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
       }
     });
   };
-  ipcMain.handle(IpcChannel.voice.tts, async (_event, argsRaw: unknown): Promise<ArrayBuffer> => {
+  ipcMain.handle(IpcChannel.voice.tts, async (event, argsRaw: unknown): Promise<ArrayBuffer | null> => {
     const args = z
       .object({
         characterId: IdSchema,
         text: z.string().min(1).max(4000),
+        poePart: z.string().uuid().optional(),
+        poeStream: z.boolean().optional(),
         more: z.boolean().optional(),
         prev: z.string().max(4000).optional(),
       })
       .parse(argsRaw);
     await wireTtsNotice();
-    const { voiceTts } = await import('./voice/tts');
+    const { voiceTts, poeVoiceTts } = await import('./voice/tts');
+    if(args.poePart){
+      const {poeSpeechContext}=await import('./backseat/backseatService');
+      const ctx=poeSpeechContext(args.characterId,args.poePart);
+      if (!ctx) return null;
+      return poeVoiceTts(args,{...ctx,
+        onChunk:args.poeStream && buddyLocalVoice() ? chunk=>{
+          if(ctx.active()&&!event.sender.isDestroyed())
+            event.sender.send(IpcChannel.voice.ttsChunk,{streamId:'poe-'+args.poePart,chunk});
+        }:undefined,
+        report(state,reason){
+        ctx.report(state,reason);
+        if(state!=='failed'&&ctx.active()&&!event.sender.isDestroyed())
+          event.sender.send(IpcChannel.voice.ttsNotice,{kind:'poe-voice',characterId:args.characterId,state,reason});
+      }});
+    }
     return await voiceTts(args);
   });
 
@@ -2604,6 +2628,7 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   // in main) when the voice has one, else the picker sample line synthesized
   // through the key. Both paths re-check the id against the listed library.
   ipcMain.handle(IpcChannel.voice.ownPreview, async (_event, argsRaw: unknown): Promise<ArrayBuffer> => {
+    if (buddyLocalVoice()) return (await import('./voice/tts')).voicePreviewTts({});
     const args = z.object({ voiceId: z.string().min(1).max(64) }).parse(argsRaw);
     const { ownVoicePreviewBytes } = await import('./voice/ownVoices');
     const bytes = await ownVoicePreviewBytes(args.voiceId);

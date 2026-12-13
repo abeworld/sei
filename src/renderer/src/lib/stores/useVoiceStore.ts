@@ -1,5 +1,8 @@
 import { useBuddyStore, buddyInputOpen, cancelBuddyQuestion } from './useBuddyStore';
 import { buddyContextKey } from '@shared/buddyEvidence';
+import { poeVoiceCheck, poeProfile } from '@shared/poe2';
+import { wantsInspection } from '@shared/poeProgress';
+import type { BuddyDelivery } from '@shared/buddyPolicy';
 /**
  * useVoiceStore (260705, multi-companion 260706) — the live voice-call session.
  *
@@ -380,7 +383,7 @@ let remoteEndTimers: number[] = [];
 let stopRing: StopFn | null = null;
 let stopAmbience: StopFn | null = null;
 /** Live TTS streams: streamId → queue slot. */
-const ttsStreams = new Map<string, TtsStreamHandle>();
+const ttsStreams = new Map<string, {handle:TtsStreamHandle; settle:()=>void}>();
 const ttsOrphans = new Map<string, Array<{ chunk?: ArrayBuffer; done?: boolean; error?: string }>>();
 /** Module-level listener handles, torn down on HMR dispose (see module foot). */
 let unsubUiMirror: (() => void) | null = null;
@@ -716,6 +719,25 @@ export function ownVoiceStandInNotice(
 
 /** The call notice for one voice:tts-notice push. */
 function ttsNoticeText(push: VoiceTtsNoticePush): string {
+  if(push.kind==='poe-voice'){
+    if(push.state==='restored')return '';
+    const reason:Record<string,string>={
+      ELEVEN_QUOTA:'ElevenLabs API quota exceeded',
+      QWEN_WARMING:'Qwen is warming up',
+      QWEN_NO_CUDA:'CUDA unavailable',
+      QWEN_LOW_VRAM:'Low GPU memory',
+      QWEN_FAILED:'Qwen unavailable',
+      QWEN_BUSY:'Qwen is busy',
+      QWEN_TIMEOUT:'Qwen timed out',
+      ELEVEN_KEY_INVALID:'ElevenLabs rejected the API key',
+      NEEDS_PAID_PLAN:'Voice unavailable on this plan',
+      NOT_IN_LIBRARY:'Voice unavailable in the library',
+      RATE_LIMITED:'Voice rate limit reached',TIMEOUT:'Voice request timed out',
+      NOT_CONFIGURED:'Voice service unavailable',NO_SESSION:'Voice session expired',
+    };
+    const status=push.state==='windows'?'Windows voice active':'Windows voice failed';
+    return status+' · '+(reason[push.reason]??push.reason);
+  }
   return push.kind === 'own-voice-stand-in' ? ownVoiceStandInNotice(push.reason) : substitutePackNotice(push);
 }
 
@@ -777,7 +799,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       get().endCall('companion_hangup');
       const ui = useUiStore.getState();
       if (ui.view.kind === 'voice-call' && ui.view.characterId === characterId) {
-        ui.navigate({ kind: 'chat', characterId });
+        ui.navigate(ui.view.buddyProfileId ? { kind: 'home' } : { kind: 'chat', characterId });
       }
     }
   }
@@ -867,7 +889,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         set({ callNotice: t('[voice unavailable, local speech cannot run on this install]') });
       }
     };
+    let settled=false;
     const settleTts = (): void => {
+      if(settled || session!==mySession)return;
+      settled=true;
       pendingTts = Math.max(0, pendingTts - 1);
       maybeFinishRemoteEnd();
     };
@@ -876,7 +901,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       typeof sei.voiceTtsStream === 'function' &&
       typeof sei.onVoiceTtsChunk === 'function' &&
       // Local TTS (260816): whole WAV clips only — see localTtsCall.
-      !localTtsCall;
+      !localTtsCall && !sei.buddyLocalVoice;
     // 260726: a TINY line does not stream. Streaming exists to cut time-to-
     // first-audio on a long clip, and its cost is that playback starts on a
     // buffer that is still filling. On a clip of a few hundred ms there is
@@ -904,8 +929,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const { turn, confirmId, ambientCapturedAt, buddy, ...ttsCtx } = ctx;
     const stale = ambientCapturedAt !== undefined ? staleGate(text, ambientCapturedAt) : undefined;
     let buddyStarted=false;
-    const reportBuddy=(state:'started'|'completed'|'interrupted'|'discarded')=>{if(buddy)void sei.buddyDelivery(characterId,buddy.turnId,state).catch(()=>{});};
-    const onStarted=()=>{buddyStarted=true;reportBuddy('started');};
+    const reportBuddy=(state:BuddyDelivery)=>{if(buddy)void sei.buddyDelivery(characterId,buddy.turnId,state).catch(()=>{});};
+    const onStarted=()=>{
+      buddyStarted=true;
+      if(buddy && poeSession && get().callNotice.startsWith('SEI · '))set({callNotice:''});
+      reportBuddy('started');
+    };
     const buddyCapture=backseatCapture(), buddyProfile=buddyContextKey(useBuddyStore.getState().configs[characterId]);
     const poeSession=useBackseatStore.getState().poeSession;
     const buddyBlocked=()=>{
@@ -915,10 +944,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       return !!buddy?.unsolicited&&(!c?.enabled||c.focus||c.sociability==='quiet'||get().userSpeaking);
     };
     const dropAtPlayhead=()=>buddyBlocked()||!!stale?.('playhead');
+    let failure:BuddyDelivery|undefined;
+    const onFailure=buddy && poeSession ? (reason:'stalled'|'synthesis'|'playback')=>{
+      settleTts();
+      if (failure || session!==mySession || buddyBlocked()) return;
+      failure=reason;
+      const notice=reason==='stalled'?'Audio stalled. Skipped the stuck line.':reason==='synthesis'?'Couldn’t generate speech.':'Audio playback failed.';
+      set({callNotice:'SEI · '+notice+' '+text});
+    }:undefined;
     if(buddyBlocked()){reportBuddy('discarded');settleTts();return;}
     const onDone=(completed:boolean):void=>{
       if(confirmId)void sei.backseatLineHeard?.({characterId,confirmId,completed}).catch(()=>{});
-      reportBuddy(completed?'completed':buddyStarted?'interrupted':'discarded');
+      reportBuddy(completed?'completed':failure??(useUiStore.getState().callDeafened?'muted':buddyStarted?'interrupted':'discarded'));
     };
     if (!queue) onDone?.(false);
     // Already stale on arrival (it sat behind a slow turn): never synthesized.
@@ -927,11 +964,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       settleTts();
       return;
     }
-    const worthStreaming = text.length >= STREAM_MIN_CHARS;
+    // PoE reserves a WAV-compatible slot until the first Qwen packet.
+    const poePart=poeSession&&buddy?buddy.turnId:undefined;
+    const worthStreaming = !poePart && text.length >= STREAM_MIN_CHARS;
     if (canStream && worthStreaming && queue) {
       const handle = queue.enqueueStream(characterId, text, pitchRateOf(characterId), {
         turn,
-        onDone, onStarted,
+        onDone, onStarted, onFailure,
         stale: dropAtPlayhead,
       });
       void sei
@@ -942,7 +981,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             settleTts();
             return;
           }
-          ttsStreams.set(streamId, handle);
+          ttsStreams.set(streamId, {handle,settle:settleTts});
           const early = ttsOrphans.get(streamId);
           if (early) {
             ttsOrphans.delete(streamId);
@@ -965,27 +1004,33 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // and a five-line reply came out shuffled. `blob: true` keeps the safe
     // fetch-whole playback that STREAM_MIN_CHARS chose (see above); only the
     // bookkeeping moves.
+    let retired = false;
     const slot = queue?.enqueueStream(characterId, text, pitchRateOf(characterId), {
       blob: true,
       turn,
-      onDone, onStarted,
-      stale: dropAtPlayhead,
+      onDone, onStarted, onFailure,
+      stale: () => retired || dropAtPlayhead(),
     });
+    const streamId = poePart && sei.buddyLocalVoice && offTtsChunk && slot &&
+      typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg') ? 'poe-'+poePart : undefined;
+    if (streamId && slot) ttsStreams.set(streamId,{handle:slot,settle:settleTts});
     void sei
-      .voiceTts({ characterId, text, ...ttsCtx })
+      .voiceTts({ characterId, text, ...ttsCtx, ...(poePart?{poePart,poeStream:!!streamId}:{}) })
       .then((buf) => {
-        if (session !== mySession) {
-          slot?.fail();
-          return;
-        }
-        slot?.push(buf);
+        // The stale gate releases this reservation without a synthesis alert.
+        retired = buf === null || session !== mySession;
+        if (retired && streamId && session === mySession) queue?.discardInvalid();
+        if (buf !== null && !retired) slot?.push(buf);
         slot?.end();
       })
       .catch((err) => {
         slot?.fail();
         surfaceTtsError(String((err as Error)?.message ?? ''));
       })
-      .finally(settleTts);
+      .finally(() => {
+        if (streamId) ttsStreams.delete(streamId);
+        settleTts();
+      });
   }
 
   /** Speak one companion line on the live call and run the director's capture
@@ -1533,7 +1578,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if(id===sharingFor&&useBackseatStore.getState().poeSession){
         if(parts.length===1)armTurnCapture(mySeq,id,0);
         else speakerOriginSeq.set(id,mySeq);
-        void askPoe(id,sharedText).catch(error=>useBuddyStore.setState({error:String(error)}));
+        const check=poeVoiceCheck(text);
+        if(check){
+          speechContinuation.clear();
+          queue?.clear();
+          set({callNotice:useUiStore.getState().callDeafened?'SEI · Voice output is muted.':'SEI · '+check});
+        }
+        const call=session;
+        const inspect=poeProfile(buddyConfig)?.poe2?.voiceInspect&&wantsInspection(text);
+        void askPoe(id,check||inspect?text:sharedText,false,!corrected,span).catch(()=>{
+          if(call===session && useBackseatStore.getState().poeSession && directorSeq===mySeq)
+            set({callNotice:'SEI · No answer came through. Please ask again.'});
+        });
         continue;
       }
       if (capture && id === sharingFor) {
@@ -1636,21 +1692,22 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     streamId: string,
     push: { chunk?: ArrayBuffer; done?: boolean; error?: string },
   ): void {
-    const handle = ttsStreams.get(streamId);
-    if (!handle) return;
-    if (push.chunk) handle.push(push.chunk);
+    const stream = ttsStreams.get(streamId);
+    if (!stream) return;
+    const {handle,settle}=stream;
+    if (push.chunk) handle.push(push.chunk, streamId.startsWith('poe-'));
     if (push.done || push.error) {
       ttsStreams.delete(streamId);
       if (push.error) handle.fail();
       else handle.end();
-      pendingTts = Math.max(0, pendingTts - 1);
-      maybeFinishRemoteEnd();
+      settle();
     }
   }
 
   try {
     offTtsChunk = sei.onVoiceTtsChunk?.((push) => {
       if (!ttsStreams.has(push.streamId)) {
+        if (push.streamId.startsWith('poe-')) return; // retired local reservation
         if (ttsOrphans.size > 32) ttsOrphans.clear();
         const list = ttsOrphans.get(push.streamId) ?? [];
         list.push(push);
@@ -1671,6 +1728,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     offTtsNotice =
       sei.onVoiceTtsNotice?.((push) => {
         if (!get().participants.length) return; // no call surface to show it on
+        if(push.kind==='poe-voice'&&(!useBackseatStore.getState().poeSession||!get().participants.includes(push.characterId)))return;
         set({ callNotice: ttsNoticeText(push) });
       }) ?? null;
   } catch {
@@ -1834,7 +1892,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       // The reply arrives via onCompanionText while status is still 'connecting'
       // and is buffered into pendingCompanionLines, then spoken once we go live.
       speakerOriginSeq.set(characterId, directorSeq); // date the greet's lines
-      void sei.voiceGreet?.(characterId)?.catch(() => {});
+      const view=useUiStore.getState().view;
+      const ranger=poeProfile(useBuddyStore.getState().configs[characterId]);
+      // Game-picker calls get their opening cue from the live area / Ranger
+      // checkpoint after connection. Never read a generic cross-game plan here.
+      if(!(view.kind==='voice-call'&&ranger&&view.buddyProfileId===ranger.id))
+        void sei.voiceGreet?.(characterId)?.catch(() => {});
 
       queue = createAudioQueue(
         (speaking, cid, text) => {

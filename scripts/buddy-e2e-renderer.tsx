@@ -1,6 +1,8 @@
 /** Synthetic devices only; production stores, capture worker, UI and audio queue. */
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { BuddyHome } from '../src/renderer/src/screens/BuddyHome';
+import { VoiceCallScreen } from '../src/renderer/src/screens/VoiceCallScreen';
 import { BuddyControls } from '../src/renderer/src/components/backseat/BuddyControls';
 import { BuddyShortcutController } from '../src/renderer/src/components/backseat/BuddyShortcutController';
 import { useBackseatStore, backseatCapture } from '../src/renderer/src/lib/stores/useBackseatStore';
@@ -37,6 +39,13 @@ function Journey() {
   const view = useUiStore(s => s.view);
   const status = useVoiceStore(s => s.status);
   const sharing = useBackseatStore(s => s.sharingFor);
+  const [games, setGames] = React.useState(false);
+  w.e2e.showGames = () => {useUiStore.getState().navigate({kind:'home'}); setGames(true);};
+  if (games) return <main style={{position:'fixed',inset:0,overflow:'auto'}}>
+    <BuddyShortcutController />
+    {view.kind === 'home' ? <BuddyHome onLibrary={()=>setGames(false)}/> :
+      view.kind === 'voice-call' && <VoiceCallScreen characterId={id} buddyProfileId={view.buddyProfileId}/>}
+  </main>;
   return <main>
     <BuddyShortcutController />
     <p data-testid="call-status">{status}</p>

@@ -69,6 +69,7 @@ export interface CallControlsProps {
   size?: 'lg' | 'sm';
   /** Runs after endCall() so the host surface can route away. */
   onHangUp?: () => void;
+  hideShare?: boolean;
   /**
    * Backdrop toggle (260730). Omit both and the button is not rendered — only
    * the fullscreen call view has a backdrop to switch to, so the in-game
@@ -86,6 +87,7 @@ export interface CallControlsProps {
 export function CallControls({
   size = 'lg',
   onHangUp,
+  hideShare,
   backdrop,
   onToggleBackdrop,
   onArt,
@@ -213,7 +215,7 @@ export function CallControls({
         </button>
       ) : null}
 
-      <button
+      {!hideShare && <button
         type="button"
         className={sharing ? `${btn} ${styles.pillBtnToggled}` : btn}
         onClick={() => {
@@ -236,7 +238,7 @@ export function CallControls({
         title={shareReason ?? undefined}
       >
         {sharing ? <ScreenShareOffIcon size={iconPx} /> : <ScreenShareIcon size={iconPx} />}
-      </button>
+      </button>}
 
       <button
         type="button"

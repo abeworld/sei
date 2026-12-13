@@ -1,3 +1,4 @@
+param([switch]$ConfiguredVoice)
 $ErrorActionPreference = 'Stop'
 $buddyRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $buddyRoot
@@ -8,6 +9,8 @@ if (-not $buddyRuntime) { throw 'Buddy needs its local Node 22 runtime. See docs
 $env:PATH = $buddyRuntime.FullName + ';' + $env:PATH
 $env:SEI_DEV_USERDATA = 'Buddy V1'
 $env:SEI_BUDDY_V1 = '1'
+# Local-only speech by default, including when CUDA or the model is unavailable.
+$env:SEI_BUDDY_QWEN = if ($ConfiguredVoice) { '0' } else { '1' }
 $env:SEI_BACKSEAT_ACT = '0'
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 $buddyElectron = Join-Path $buddyRoot 'node_modules\electron\dist\electron.exe'

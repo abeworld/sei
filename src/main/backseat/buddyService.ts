@@ -32,6 +32,7 @@ export interface BuddyRuntime {
   activity: BuddyActivity;
   conversation: BuddyConversation;
   deliveryTrace?: (state:BuddyDelivery,part:string,group:string)=>void;
+  clearTrace?: ()=>void;
   cancel?: (unsolicitedOnly?:boolean) => void;
 }
 const live = new Map<string, BuddyRuntime>();
@@ -76,6 +77,9 @@ export async function buddySet(id: string, value: unknown) {
     notifyActive();
     const before=old.profiles.find(p=>p.id===old.selectedProfileId),after=config.profiles.find(p=>p.id===config.selectedProfileId);
     if(buddyGameScope(before)!==buddyGameScope(after)||before?.playerContext!==after?.playerContext)s.conversation=newBuddyConversation();
+    // A profile edit is newer than the level we heard earlier in this call.
+    if(before?.poe2&&after?.poe2&&before.poe2.level!==after.poe2.level)
+      delete s.conversation.facts.playerLevel;
     const profileChanged=old.selectedProfileId!==config.selectedProfileId || JSON.stringify(old.profiles.find(p=>p.id===old.selectedProfileId))!==JSON.stringify(config.profiles.find(p=>p.id===config.selectedProfileId));
     const researchChanged=old.webLookup!==config.webLookup;
     if(profileChanged || researchChanged || old.focus!==config.focus || old.enabled!==config.enabled){
@@ -145,7 +149,7 @@ export async function buddyDelivery(
   turnId: string,
   state: BuddyDelivery,
 ) {
-  if (!["started", "completed", "interrupted", "discarded"].includes(state))
+  if (!["started", "completed", "interrupted", "discarded", "stalled", "synthesis", "playback", "muted"].includes(state))
     throw new Error("Invalid delivery");
   const s = live.get(id);
   const p = s?.pending.get(turnId);
@@ -213,6 +217,7 @@ export function buddyClearDiagnostics(id: string): void {
   const s = live.get(id);
   if (s) {
     s.policy.events = [];
+    s.clearTrace?.();
     s.research={status:'idle',sources:[]};
     s.policy.lastReason = "diagnostics cleared";
   }

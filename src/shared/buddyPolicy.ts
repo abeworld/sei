@@ -1,4 +1,4 @@
-import { PoeSchema, poeProfile } from './poe2';
+import { PoeSchema, poeProfile, type PoeCheckpoint } from './poe2';
 import { z } from "zod";
 import { lookupBuddyReferences, formatBuddyReferences } from "./buddyReferences";
 import type {BuddyActivity} from './buddyActivity';
@@ -25,6 +25,7 @@ export const BuddyConfigSchema = z.object({
     .default("on-request"),
   trivia: z.boolean().default(true),
   clips: z.boolean().default(false),
+  conquerorsChallenges: z.number().int().min(0).max(8).optional(),
   focus: z.boolean().default(false),
   pushToTalk: z.boolean().default(false),
   selectedProfileId: z.string().max(64).default("generic"),
@@ -44,14 +45,14 @@ export const BuddyConfigSchema = z.object({
 export type BuddyConfig = z.infer<typeof BuddyConfigSchema>;
 export type BuddyProfile = z.infer<typeof BuddyProfileSchema>;
 export type BuddyDelivery =
-  "started" | "completed" | "interrupted" | "discarded";
+  "started" | "completed" | "interrupted" | "discarded" | "stalled" | "synthesis" | "playback" | "muted";
 export interface BuddyResearch {
   status: 'idle' | 'searching' | 'complete' | 'partial' | 'failed';
   sources: Array<{title:string;url:string;read:boolean}>;
 }
 export interface BuddyDiagnostics {
-  poeArea?: {state:'waiting'|'tracking'|'error';zone?:string;act?:number};
-  inspection?: 'capturing'|'ready'|'failed';
+  poeArea?: {state:'waiting'|'tracking'|'reconnecting'|'error';zone?:string;act?:number;lastField?:PoeCheckpoint};
+  inspection?: 'capturing'|'ready'|'attached'|'failed';
   activity?: BuddyActivity;
   research?: BuddyResearch;
   sessionId: string | null;
@@ -170,7 +171,7 @@ export function buddyAdmission(
   if (c.focus) return "focus";
   if (c.sociability === "quiet") return "quiet";
   if (now < s.busyUntil) return "busy";
-  const event = kind === 'jolt';
+  const event = kind === 'jolt' || (kind==='poe-event' && !!poeProfile(c)?.poe2 && poeProfile(c)?.poe2?.reminders!=='off');
   if (s.lastUser && now - s.lastUser < (event ? BUDDY_LIMITS.eventReplyGapMs : BUDDY_LIMITS.engagementMs))
     return "engaged conversation";
   // A bounded event reaction is part of watching the explicitly shared source.

@@ -26,6 +26,7 @@ import './velopackBoot';
 // single-instance lock below; see velopackMigration.ts.
 import { scheduleVelopackMigration } from './velopackMigration';
 import { app, BrowserWindow, globalShortcut, net, session, systemPreferences } from 'electron';
+import { warmBuddyVoice, shutdownBuddyVoice } from './voice/buddyQwen';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeSplashWindow, createMainWindow, createSplashWindow } from './windowChrome';
@@ -148,6 +149,7 @@ const buddyShortcuts = createBuddyShortcuts({
   unavailable: (key) => console.warn(`[buddy] shortcut unavailable: ${key}`),
 });
 app.once('will-quit', () => buddyShortcuts.dispose());
+app.once('will-quit', shutdownBuddyVoice);
 // Startup splash (260728) — shown from whenReady, closed when the main window
 // first paints (or by the failsafe timer).
 let splashWindow: BrowserWindow | null = null;
@@ -567,6 +569,11 @@ function updateHomeNextStep(id: string, run: (memoryDir: string) => Promise<bool
  */
 async function startCallNextStep(id: string, connectedMs: number): Promise<void> {
   try {
+    // Voice and Backseat can finish in either order. The Ranger checkpoint
+    // owns this call, so do not feed it to the cross-game plan writer.
+    const endedAt=Date.now();
+    const { wasPoeCall }=await import('./backseat/backseatService');
+    if(wasPoeCall(id,endedAt-connectedMs,endedAt))return;
     const { readRecent } = await import('./chat/chatStore');
     const call = callDigestFromRows(await readRecent(id, 80), Date.now() - connectedMs - 30_000);
     await startPlayerEndNextStep({
@@ -1607,6 +1614,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    warmBuddyVoice();
     // If a prior version's "Move to Applications" prompt moved us here from
     // ~/Downloads, trash the leftover copy now that we're running from
     // /Applications. The prompt itself was retired when the macOS download

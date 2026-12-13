@@ -15,3 +15,13 @@
 .poe-assistant .poe-tip { padding:9px; background:#26261f; border-left:2px solid #d5ad66; }
 .poe-assistant table { font-size:11px; width:100%; text-align:right; }
 .poe-assistant td:first-child { text-align:left; }
+.poe-assistant .poe-current { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.poe-assistant .poe-current button, .buddy-call .poe-assistant .poe-current button { margin:0; padding:4px 10px; }
+.poe-assistant .poe-reward { padding:5px 12px; border-left:2px solid #53667c; margin:5px 0 10px; }
+.poe-assistant .poe-reward p { font-size:14px; color:#bacce0; }
+.poe-assistant .poe-reward input { margin-right:8px; }
+.poe-assistant .poe-campaign > details > summary { color:#89ebce; }
+.poe-assistant .poe-campaign > details { margin-left:8px; }
+.poe-assistant .poe-progress {display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px}
+.poe-assistant .poe-progress label {display:grid;gap:4px;min-width:0}
+.poe-assistant .poe-progress :is(input,select) {width:100%;min-width:0;box-sizing:border-box}

@@ -1,3 +1,4 @@
+import { buddyCommand } from '@shared/buddyPolicy';
 /**
  * Backseat store (260728, rebuilt 260803).
  *
@@ -248,12 +249,25 @@ function clearWatchTimer(): void {
   watchTimer = null;
 }
 
+/** PoE has a manual inspection session and never starts desktop capture. */
+export function startPoeSession(id: string) {
+  const store = useBackseatStore.getState();
+  if (store.starting || store.sharingFor) return;
+  store.stopWatch();
+  store.clearPendingShare();
+  return store.share(id, { id: POE_SOURCE, name: 'PoE 2 · manual only', kind: 'window', thumbnail: '' });
+}
+
 /** The armed-grid + send path, for whoever is showing the share UI. */
-export async function askPoe(characterId:string,text:string,conversationOnly=false):Promise<void>{
+export async function askPoe(characterId:string,text:string,conversationOnly=false,fromSpeech=false,span?:{t0:number;t1:number}):Promise<void>{
   const {poeSession,sharingFor}=useBackseatStore.getState();
   if(!poeSession||sharingFor!==characterId||!text.trim())throw Error('Start PoE 2 in Buddy first.');
-  const result=await sei.backseatTick({characterId,sessionId:poeSession,kind:'user',text:text.slice(0,4000),capturedAt:Date.now(),grid:'',frameAges:[],conversationOnly,awaitOutcome:true});
-  if(result && !['spoke','silent','aborted'].includes(result))throw Error('PoE 2 question '+result);
+  const now=Date.now();
+  // Includes final recognition and echo checks between mic cutoff and dispatch.
+  const duration=(ms:number)=>Math.min(600000,Math.max(0,Math.round(ms)));
+  const speechTiming=fromSpeech&&span?{micMs:duration(span.t1-span.t0),sttMs:duration(now-span.t1)}:undefined;
+  const result=await sei.backseatTick({characterId,sessionId:poeSession,kind:'user',text:text.slice(0,4000),capturedAt:now,grid:'',frameAges:[],conversationOnly,fromSpeech,speechTiming,awaitOutcome:true});
+  if(result && !['spoke','aborted'].includes(result) && !(result==='silent' && buddyCommand(text)==='focus'))throw Error('PoE 2 question '+result);
 }
 export function backseatCapture(): CaptureHandle | null {
   return capture;

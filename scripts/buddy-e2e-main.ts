@@ -19,6 +19,8 @@ import { addKnowledgeEntry } from '../src/main/knowledge/knowledgeStore';
 import { writeBuddyConfig } from '../src/main/backseat/buddyStore';
 import * as buddy from '../src/main/backseat/buddyService';
 import * as backseat from '../src/main/backseat/backseatService';
+import { poeSpeech } from '../src/main/voice/poeSpeech';
+import { buddyVoiceStatus, shutdownBuddyVoice, warmBuddyVoice } from '../src/main/voice/buddyQwen';
 import { createChatgptProvider } from '../src/main/llm/chatgptResponses';
 import type { ChatgptSession } from '../src/main/chatgptPlan/session';
 
@@ -36,6 +38,8 @@ const report = {
   characterId: id, ready: false,
   pushes: [] as Array<{ channel: string; args: unknown[] }>,
   tts: [] as Array<{ characterId: string; text: string }>,
+  windowsClips: [] as string[],
+  gpu: {part:'',start:0,first:0,playing:0,finished:0,packets:0},
   deliveries: [] as Array<{ characterId: string; turnId: string; state: string }>,
   ticks: [] as BackseatTick[],
   errors: [] as string[],
@@ -106,6 +110,11 @@ function silenceWav(): ArrayBuffer {
 
 async function main() {
   await app.whenReady();
+  if (process.env.SEI_BUDDY_QWEN === '1') {
+    warmBuddyVoice();
+    app.once('will-quit', shutdownBuddyVoice);
+    handle(IpcChannel.voice.buddyVoice, () => buddyVoiceStatus());
+  }
   const character = CharacterSchema.parse({
     id, name: 'Buddy Fixture', shared: false, owner: null, created: new Date().toISOString(),
     persona: { source: 'A candid gaming friend.', expanded: 'You are a candid, concise gaming friend. Give independent, evidence-based advice.' },
@@ -144,6 +153,7 @@ async function main() {
   handle(IpcChannel.config.save, config => saveConfig(UserConfigSchema.parse(config)));
   handle(IpcChannel.chars.get, characterId => getCharacter(charId.parse(characterId)));
   handle(IpcChannel.chars.list, () => [character]);
+  handle(IpcChannel.user.getProfile, () => null);
   // The fixture starts no game runtimes or discovery processes.
   handle(IpcChannel.world.get, () => ({ minecraft: { game: 'minecraft', kind: 'closed' } }));
   handle(IpcChannel.lan.get, () => ({ kind: 'closed' }));
@@ -157,6 +167,7 @@ async function main() {
   handle(IpcChannel.buddy.clear, characterId => buddy.buddyClearDiagnostics(charId.parse(characterId)));
   handle(IpcChannel.buddy.feedback, value => buddy.buddyFeedback(charId.parse(value.characterId), value.verdict));
   handle(IpcChannel.buddy.delivery, value => {
+    if(value.turnId===report.gpu.part && value.state==='started') report.gpu.playing=Date.now()-report.gpu.start;
     report.deliveries.push(value);
     return buddy.buddyDelivery(charId.parse(value.characterId), value.turnId, value.state);
   });
@@ -174,8 +185,28 @@ async function main() {
   handle(IpcChannel.backseat.shareLabel, () => 'Synthetic test game');
   handle(IpcChannel.backseat.audioStart, () => ({ ok: true }));
   handle(IpcChannel.backseat.audioStop, () => {});
-  handle(IpcChannel.voice.tts, (value: { characterId: string; text: string }) => {
+  handle(IpcChannel.voice.tts, (value: { characterId: string; text: string; poePart?: string; poeStream?: boolean }) => {
     report.tts.push({ characterId: value.characterId, text: value.text });
+    if (value.poePart) {
+      const ctx = backseat.poeSpeechContext(value.characterId, z.string().uuid().parse(value.poePart));
+      if (!ctx) throw new Error('Missing pending PoE speech');
+      if (process.env.SEI_BUDDY_QWEN === '1' && value.text.startsWith('Last zone detected')) {
+        if (!value.poeStream) throw new Error('Missing Qwen streaming request');
+        const gpu=report.gpu;
+        gpu.start=Date.now();
+        gpu.part=value.poePart;
+        return import('../src/main/voice/tts').then(({poeVoiceTts}) => poeVoiceTts(value,{
+          ...ctx,onChunk:chunk=>{
+            if(!gpu.packets++)gpu.first=Date.now()-gpu.start;
+            if(!window.isDestroyed()) window.webContents.send(IpcChannel.voice.ttsChunk,{streamId:'poe-'+value.poePart,chunk});
+          },
+        })).finally(()=>{gpu.finished=Date.now()-gpu.start;});
+      }
+      return poeSpeech(ctx, async () => { throw new Error('VOICE_ELEVEN_QUOTA'); }, async () => {
+        report.windowsClips.push(value.text);
+        return silenceWav();
+      });
+    }
     return silenceWav();
   });
   handle(IpcChannel.voice.callState, value => { callActive = value.active === true; });

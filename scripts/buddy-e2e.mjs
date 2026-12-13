@@ -1,7 +1,7 @@
 /** Full local journey. Production capture, preload, main, ChatGPT wire and audio
  * queue; synthetic media/STT/TTS and a loopback Responses server. No account use. */
 import { createServer as createHttpServer } from 'node:http';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -11,6 +11,7 @@ import react from '@vitejs/plugin-react';
 import { _electron } from 'playwright';
 
 const root = process.cwd();
+const gpu = process.argv.includes('--qwen');
 const dir = await mkdtemp(path.join(tmpdir(), 'buddy-e2e-'));
 const requests = [];
 const responses = [];
@@ -19,6 +20,7 @@ const reportPath = process.argv.includes('--output') ? process.argv[process.argv
 const report = { passed: false, checks: [], synthetic: true, externalInferenceRequests: 0 };
 const check = name => { report.checks.push(name); console.log('PASS', name); };
 const mockModules = {
+  '/lib/voice/modelPrefetch.ts': 'export const isVoiceModelReady=async()=>true, prefetchInProgress=()=>false, prefetchPct=()=>0, prefetchVoiceModel=async()=>{};',
   '/lib/voice/dictation.ts': `export const burstLanguageFor=()=> 'en';export const cloudPassText=r=>r.text;export async function createDictation(options){window.__e2eMic=options;options.onMicReady?.();return {setMuted(v){window.__e2eMuted=v},setHold(){},armBargeGrace(){},speechActive(){return false},stop(){window.__e2eMic=null}};}`,
   '/lib/voice/callTones.ts': `export const startRingtone=()=>()=>{};export const startAmbience=()=>()=>{};export const playConnectedChime=()=>{};export const playHangupChime=()=>{};export const playMuteClick=()=>{};`,
   '/lib/backseat/sttStream.ts': `export const createSttStream=()=>({push(){},tickTranscript:async()=>undefined,textAround:()=>'',judgedThrough:()=>Date.now(),stop(){}});`,
@@ -45,7 +47,7 @@ try {
     resolve: { alias: { '@shared': path.join(root, 'src/shared') } },
     optimizeDeps: { noDiscovery: true, entries: [], include: ['react', 'react-dom/client', 'zustand', 'zustand/react'] },
     plugins: [{ name: 'buddy-e2e-devices', enforce: 'pre', load(id) { const key = Object.keys(mockModules).find(k => id.replaceAll('\\', '/').endsWith(k)); return key ? mockModules[key] : null; },
-      configureServer(server) { server.middlewares.use('/__buddy_e2e', async (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end(await server.transformIndexHtml('/__buddy_e2e', `<html><body style="font-family:system-ui;background:#eef1f6"><div id="root"></div><script type="module" src="/@fs/${path.join(root, 'scripts/buddy-e2e-renderer.tsx').replaceAll('\\', '/')}"></script></body></html>`)); }); },
+      configureServer(server) { server.middlewares.use('/__buddy_e2e', async (_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end(await server.transformIndexHtml('/__buddy_e2e', `<html><head><link rel="stylesheet" href="/src/styles/tokens.css"></head><body style="font-family:system-ui;background:#eef1f6"><div id="root"></div><script type="module" src="/@fs/${path.join(root, 'scripts/buddy-e2e-renderer.tsx').replaceAll('\\', '/')}"></script></body></html>`)); }); },
     }, react()], server: { host: '127.0.0.1', port: 0, fs: { allow: [root] } },
   });
   await vite.listen();
@@ -56,9 +58,10 @@ try {
   const zoneEvent=zone=>'2026/12/13 09:00:00 12345 abc123 [DEBUG Client '+process.pid+'] Generating level 10 area "'+zone+'" with seed 123456\r\n';
   await writeFile(logFile,zoneEvent('G1_11'));
   await build({ entryPoints: ['scripts/buddy-e2e-main.ts'], outfile: main, bundle: true, platform: 'node', format: 'cjs', packages: 'external', external: ['electron'], target: 'node22', logLevel: 'error',
+    define: { 'import.meta.env': '{}' }, // Mirror the production build without account overrides.
     banner: { js: `module.paths.unshift(${JSON.stringify(path.join(root, 'node_modules'))});process.on('uncaughtException',error=>{console.error(error);process.exit(1)});` },
     plugins: [{ name: 'local-chatgpt-provider', setup(b) {
-      b.onLoad({filter:/poe2Inspection\.ts$/},()=>({contents:`export const inspectPoeWindow=async()=>{throw Error('Unexpected image request')};export const runningPoeClient=async()=>({file:${JSON.stringify(logFile)},pid:${process.pid},started:'2026/12/13 08:00:00'});`,loader:'js'}));
+      b.onLoad({filter:/poe2Inspection\.ts$/},()=>({contents:`export const inspectPoeWindow=async()=>{const dataUrl=globalThis.__poeImage; if(!dataUrl)throw Error('Unexpected image request');delete globalThis.__poeImage;return {frozen:true,dataUrl,width:320,height:200,capturedAt:Date.now()}};export const runningPoeClient=async()=>({file:${JSON.stringify(logFile)},pid:${process.pid},started:'2026/12/13 08:00:00'});`,loader:'js'}));
       b.onResolve({ filter: /llm$/ }, args => path.resolve(path.dirname(args.importer), args.path) === path.join(root, 'src/main/llm') ? { path: 'e2e-llm', namespace: 'e2e' } : undefined);
       b.onLoad({ filter: /^e2e-llm$/, namespace: 'e2e' }, () => ({ contents: `export const activeLlmVision=async()=> 'yes';export const buildLlmProvider=async options=>globalThis.__buddyE2eCreateProvider(options);export const providerTimeoutMs=(_provider,ms)=>ms;export const resolveChatgptModel=async()=>({model:'gpt-e2e',vision:'yes',reasoningEffort:'low'});`, loader: 'js' }));
       b.onResolve({ filter: /(?:lazyAnalytics|analytics)$/ }, args => args.importer.includes(path.join('src', 'main')) ? { path: 'e2e-analytics', namespace: 'e2e' } : undefined);
@@ -66,7 +69,7 @@ try {
     } }],
   });
   app = await _electron.launch({ executablePath: path.join(root, 'node_modules/electron/dist/electron.exe'), args: [main], timeout: 30000,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, NODE_PATH: path.join(root, 'node_modules'), SEI_E2E_ARGS: JSON.stringify({ dir, rendererUrl: vite.resolvedUrls.local[0] + '__buddy_e2e', preloadPath, endpoint: `http://127.0.0.1:${endpoint.address().port}/responses`, characterId: '00000000-0000-4000-8000-000000000001' }) },
+    env: { ...process.env, SEI_BUDDY_QWEN:gpu?'1':'0', ELECTRON_RUN_AS_NODE: undefined, NODE_PATH: path.join(root, 'node_modules'), SEI_E2E_ARGS: JSON.stringify({ dir, rendererUrl: vite.resolvedUrls.local[0] + '__buddy_e2e', preloadPath, endpoint: `http://127.0.0.1:${endpoint.address().port}/responses`, characterId: '00000000-0000-4000-8000-000000000001' }) },
   });
   app.process().stderr.on('data', data => process.stderr.write(data));
   app.process().stdout.on('data', data => process.stdout.write(data));
@@ -232,6 +235,7 @@ try {
   const poeAt=requests.length;
   await page.evaluate(()=>window.e2e.recognize('Does this support work with my main skill?'));
   await waitForSpoken('Keep your lightning setup');
+  assert.ok((await mainReport()).windowsClips.some(text => text.includes('Keep your lightning setup')));
   const poe=JSON.stringify(requests[poeAt].body);
   assert.match(poe,/reportedZone.{1,12}Ogham Farmlands/);
   assert.doesNotMatch(poe,/Client\.txt|with seed 123456/);
@@ -245,6 +249,35 @@ try {
   assert.equal(await page.evaluate(()=>window.e2e.mediaState().length),streamCount);
   check('PoE voice, real compressed and XML imports, comparison and Ranger context without a capture stream');
   const journalAt=requests.length;
+  const gpuStatus=()=>page.evaluate(()=>window.sei.buddyVoiceStatus());
+  if(gpu) {
+    const deadline=Date.now()+125000;
+    while ((await gpuStatus()).state==='warming' && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,500));
+    assert.equal((await gpuStatus()).state,'ready');
+  }
+  await page.evaluate(()=>window.e2e.recognize('Where am I?'));
+  await waitForSpoken('Last zone detected');
+  if(gpu) {
+    const state=await gpuStatus();
+    assert.ok(state.clips>0 && state.audioSeconds>0.5);
+    const {first,playing,finished,packets}=(await mainReport()).gpu;
+    console.log({first,playing,finished,packets});
+    assert.ok(packets>1 && first>0 && playing>=first && playing<finished);
+    check('Local GPU speech began before generation finished and played to completion in the muted PoE call');
+  }
+  const reply=page.locator('.poe-assistant .poe-tip').filter({hasText:'Latest reply'}).locator('p');
+  assert.equal(await reply.textContent(),'Last zone detected, Ogham Farmlands, Act 1.');
+  assert.equal(requests.length,journalAt);
+  check('Spoken location check uses live zone without a model request and keeps the previous answer separate');
+  await page.evaluate(()=>window.e2e.recognize('What should I do next?'));
+  await waitForSpoken('Find the lute');
+  // The confirmation cue arms only once all spoken parts were heard.
+  await waitForSpoken('Ogham Village is the next stop');
+  await page.evaluate(()=>window.e2e.recognize('Yeah, I already got that one.'));
+  await waitForSpoken('Reward confirmed');
+  await page.getByText('Campaign rewards · 1/28 confirmed',{exact:true}).waitFor();
+  assert.equal(requests.length,journalAt);
+  check('Local guidance and a spoken confirmation update the Ranger without a model or image');
   await page.evaluate(()=>window.e2e.recognize('Note dans mon journal, garder le prochain arc.'));
   await waitForSpoken('Ajouté au journal');
   assert.equal(requests.length,journalAt);
@@ -253,10 +286,142 @@ try {
   await page.evaluate(async()=>{const e=window.e2e;await e.buddy.getState().load(e.id);});
   await page.waitForFunction(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.poe2?.journal.includes('garder le prochain arc');});
   check('French journal dictation persists on the selected character without a model request');
+
+  const logs=path.join(dir,'profile','logs'),debug=path.join(dir,'profile','backseat-debug');
+  await mkdir(logs,{recursive:true});
+  await mkdir(debug,{recursive:true});
+  const fixtureId=await page.evaluate(()=>window.e2e.id);
+  await writeFile(path.join(logs,'backseat-'+fixtureId+'-2026-12-01T10-00-00-100Z.log'),'[10:00:00.100] [backseat] Buddy session\n');
+  await writeFile(path.join(debug,'grid-idle-latest.jpg'),'synthetic grid');
+  await writeFile(path.join(logs,'unrelated.log'),'keep');
+  await writeFile(logFile,zoneEvent('G1_town'),{flag:'a'});
+  await page.getByRole('button',{name:'Start PoE 2',exact:true}).click();
+  await page.getByText('Act 1 · Clearfell Encampment',{exact:false}).first().waitFor({timeout:8000});
+  await page.getByText('Campaign rewards · 1/28 confirmed',{exact:true}).waitFor();
+  await page.evaluate(()=>window.e2e.recognize('Undo lute.'));
+  await waitForSpoken('Back on your checklist');
+  await page.getByText('Campaign rewards · 0/28 confirmed',{exact:true}).waitFor();
+  await page.getByText('Last field visit · Ogham Farmlands',{exact:false}).first().waitFor({timeout:8000});
+  assert.deepEqual((await readdir(logs)).filter(n=>n.startsWith('backseat-')),[]);
+  assert.equal(await readFile(path.join(logs,'unrelated.log'),'utf8'),'keep');
+  assert.deepEqual(await readdir(debug),[]);
+  const buddyDir=path.join(dir,'profile','profiles','local','buddy');
+  const checkpoints=(await readdir(buddyDir)).filter(n=>n.endsWith('.last-zone.json'));
+  assert.equal(checkpoints.length,1);
+  const readCheckpoint=async()=>JSON.parse(await readFile(path.join(buddyDir,checkpoints[0]),'utf8'));
+  const saved=await readCheckpoint();
+  assert.equal(saved.zone,'Ogham Farmlands');
+  await writeFile(logFile,zoneEvent('G1_13_1'),{flag:'a'});
+  await page.getByText('Act 1 · Ogham Farmlands',{exact:false}).first().waitFor({timeout:8000});
+  assert.ok((await readCheckpoint()).seenAt>saved.seenAt,'Returning from town refreshes the checkpoint time');
+  assert.equal(await page.evaluate(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id],p=c.profiles.find(p=>p.id===c.selectedProfileId).poe2;return p.journal.includes('garder le prochain arc')&&p.current.stats.Life===900&&p.candidate.stats.Life===810;}),true);
+  assert.equal(requests.length,journalAt);
+  const picture=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=320;canvas.height=200;
+    canvas.getContext('2d').fillText('Synthetic armour comparison',30,100);
+    return canvas.toDataURL('image/jpeg');
+  });
+  await app.evaluate((_,image)=>{globalThis.__poeImage=image;},picture);
+  responses.push({text:'The synthetic armour is worth keeping.'});
+  await page.evaluate(()=>window.e2e.recognize('Buddy, can you please look at my screen and compare these armours?'));
+  await waitForSpoken('synthetic armour is worth keeping');
+  const inspected=JSON.stringify(requests[journalAt].body);
+  assert.ok(inspected.includes(picture.split(',')[1]));
+  assert.ok(inspected.includes('compare these armours'));
+  await page.getByText('One image attached to the last question',{exact:true}).first().waitFor();
+  await page.evaluate(()=>window.e2e.recognize('You can see our screen.'));
+  await waitForSpoken('No image attached');
+  assert.equal(requests.length,journalAt+1);
+  check('PoE voice command attaches one synthetic image with the question and a visibility check stays local');
+  await page.getByRole('button',{name:'End PoE 2 session',exact:true}).click();
+  check('Next session removes old diagnostics, restores one field checkpoint in town and preserves journal and imports');
   await page.waitForFunction(()=>window.e2e.backseat.getState().sharingFor===null);
   await page.getByRole('button', { name: 'End call', exact: true }).click();
   await page.waitForFunction(() => window.e2e.voice.getState().status === 'idle');
   check('share and call teardown release capture and reject further visual work');
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1160,660));
+  // Start the picker with an existing Ranger and the default generic profile.
+  await page.evaluate(async () => {
+    const e=window.e2e, state=e.buddy.getState(), c=state.configs[e.id];
+    await state.save(e.id,{...c, pushToTalk:false, profiles:[
+      {id:'generic',title:'Generic / unfamiliar game',version:'',spoilers:'hints-first',notes:''},
+      ...c.profiles.filter(p=>p.poe2),
+    ]});
+    e.showGames();
+  });
+  const play = page.getByRole('button',{name:/Start call · Path of Exile 2/});
+  const preview = async name => {
+    if (!process.argv.includes('--game-preview')) return;
+    await app.evaluate(async ({BrowserWindow}) => {
+      const wc=BrowserWindow.getAllWindows()[0].webContents;
+      await wc.capturePage(undefined,{stayHidden:true});
+      wc.invalidate();
+    });
+    await page.waitForTimeout(1200);
+    const png = await app.evaluate(async ({BrowserWindow}) =>
+      (await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined,{stayHidden:true})).toPNG().toString('base64'));
+    await writeFile(path.join(root,'..',name+'.png'),Buffer.from(png,'base64'));
+  };
+  await play.waitFor();
+  if(gpu) {
+    await page.getByText('GPU ready',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('combobox',{name:'Local voice'}).inputValue(), (await gpuStatus()).speaker);
+  }
+  await preview('Buddy-games');
+  await play.click();
+  await page.waitForFunction(()=>window.e2e.voice.getState().status==='live' && !!window.e2e.backseat.getState().poeSession);
+  await page.getByText('Location · Act 1 · Ogham Farmlands').waitFor({timeout:8000});
+  assert.equal(await page.evaluate(()=>!!window.e2e.backseat.getState().stream),false);
+  await preview('Buddy-call');
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(980,500));
+  await page.waitForFunction(()=>window.innerHeight<=500);
+  const review = await page.getByRole('button',{name:'Review build',exact:true}).boundingBox();
+  const bar = await page.locator('.buddy-call footer').boundingBox();
+  assert.ok(review && bar && review.y + review.height <= bar.y, 'Quick actions fit above the call bar');
+  await preview('Buddy-compact');
+  const list=page.locator('.poe-campaign');
+  await list.locator('summary').first().click();
+  await list.getByText('Act 4 · 0/8',{exact:true}).click();
+  await list.getByLabel('Reward taken for Tawhoa').selectOption('1');
+  await list.getByText('Act 4 · 1/8',{exact:true}).waitFor();
+  await list.getByText('League challenges · optional',{exact:true}).click();
+  await list.getByLabel('Challenges completed').selectOption('3');
+  await list.getByText('Next Lordsworn piece at 4/8.',{exact:true}).waitFor();
+  await list.locator('summary').first().click();
+  check('Campaign folds away and saves a tattoo choice independently from optional league progress');
+  const options=page.getByText('Reminders and session settings',{exact:true});
+  await options.click();
+  const inspection=page.getByRole('checkbox',{name:/Inspect PoE 2 by voice/});
+  assert.equal(await inspection.isChecked(),true);
+  await inspection.uncheck();
+  await page.waitForFunction(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.poe2?.voiceInspect===false;});
+  await inspection.check();
+  await page.waitForFunction(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.poe2?.voiceInspect;});
+  await options.click();
+  const progress=page.getByText('Ranger progress and loot',{exact:true});
+  await progress.click();
+  await page.getByLabel('Freezing Mark availability').selectOption('false');
+  await page.waitForFunction(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.poe2?.progress?.gems['Freezing Mark']===false;});
+  await page.getByLabel('Freezing Mark availability').selectOption('');
+  await progress.click();
+  check('Voice inspection defaults on and can be disabled. Ranger gem availability can be set and cleared');
+  assert.equal(await page.getByLabel('Session journal').isVisible(),false);
+  await page.getByText('Character, journal and build imports').click();
+  assert.match(await page.getByLabel('Session journal').inputValue(),/garder le prochain arc/);
+  await page.getByRole('button',{name:'Advanced',exact:true}).click();
+  await page.getByRole('button',{name:'Back to call',exact:true}).click();
+  await page.getByRole('button',{name:'Leave call',exact:true}).click();
+  await play.waitFor();
+  await page.waitForFunction(()=>window.e2e.voice.getState().status==='idle' && !window.e2e.backseat.getState().sharingFor);
+  check('Game picker opens a single manual PoE call, keeps the journal and returns to games on hangup');
+  await page.getByRole('button',{name:/Start call · World of Warcraft/}).first().click();
+  await page.waitForFunction(()=>window.e2e.voice.getState().status==='live');
+  assert.equal(await page.evaluate(()=>!!window.e2e.backseat.getState().sharingFor),false);
+  assert.equal(await page.evaluate(()=>{const e=window.e2e,c=e.buddy.getState().configs[e.id];return c.profiles.find(p=>p.id===c.selectedProfileId)?.title;}),'World of Warcraft');
+  await page.getByRole('button',{name:'Leave call',exact:true}).click();
+  await play.waitFor();
+  check('Another game starts voice only and leaves sharing off');
   await page.evaluate(() => window.e2e.stopDevices());
   report.main = await mainReport();
   assert.deepEqual(report.main.errors, []);

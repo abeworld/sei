@@ -12,12 +12,16 @@ export const buddySearchRequested=(text:string):boolean=>/^look this up online:/
 const webCalls=(result:LlmResult)=>result.content.filter(b=>b.type==='tool_use'&&(b.name==='search'||b.name==='visit')) as Array<{type:'tool_use';id:string;name:string;input:Record<string,unknown>}>;
 const failure=(text:string):LlmResult=>({content:[{type:'text',text,citations:[]}],text,toolUses:[],usage:{},stopReason:'end_turn'});
 
+export type PoePageCache = Map<string,{until:number;body:string}>;
+const volatile = /(?:\b(?:live|current|latest|today|now|fresh|recheck|refresh|prices?|trade|market|hotfix\w*|patch[- ]notes|prix|actuel\w*|derni[èe]r\w*|aujourd'hui|vérifie)\b|marché)/i;
+
 /** Default one search and two reads. Expanded limits require explicit PoE profile opt-in. */
 export async function followUpBuddyWeb(p:{
   initial:LlmResult;llm:LlmProvider;system:LlmCallParams['system'];messages:LlmMessage[];
   settings:WebSearchSettings;signal:AbortSignal;onLead:(text:string)=>Promise<void>;
   update:(state:BuddyResearch)=>void;trace:(event:string,data:Record<string,string|number|boolean>)=>void;
   timeoutMs?:number; extended?:boolean; poe?:boolean;
+  pages?:PoePageCache; scope?:string; question?:string;
 }):Promise<{res:LlmResult;queries:string[]}> {
   if(!webCalls(p.initial).length)return {res:p.initial,queries:[]};
   const deep=p.poe&&p.extended;
@@ -34,6 +38,26 @@ export async function followUpBuddyWeb(p:{
   const ws=createWebSession({provider:p.settings.provider,apiKey:p.settings.api_key,fetchProvider:electronFetchProvider});
   ws.beginTurn();
   const read=new Set<string>(),queries:string[]=[],messages=[...p.messages];
+  // Only reuse a public page selected from this turn's own search. Never cache
+  // answers, search results, failures, or time-sensitive lookups.
+  const visit=async(ref:string)=>{
+    const url=ws.refs.get(ref)!.url;
+    const pages=p.poe && p.scope && !volatile.test([p.question,...queries,url].join(' ')) ? p.pages : undefined;
+    const key=JSON.stringify([p.scope,url]);
+    const hit=pages?.get(key);
+    if(hit && hit.until>Date.now()){
+      p.trace('web-cache',{cached:true});
+      return {content:hit.body,is_error:false};
+    }
+    const result=await bounded(ws.runTool('visit',{ref,page:1},{signal:ctrl.signal}));
+    if(pages && !result.is_error && result.content && !ctrl.signal.aborted){
+      pages.delete(key);
+      if(pages.size>=12)pages.delete(pages.keys().next().value!);
+      // webTools prefixes a page with the current search's reference letter.
+      pages.set(key,{until:Date.now()+600_000,body:String(result.content).replace(/^\[[a-z]+\]\s*/i,'').slice(0,8000)});
+    }
+    return result;
+  };
   let calls=0,searches=0,current=p.initial,hadError=false;
   const sources=():BuddyResearch['sources']=>[...ws.refs.values()].slice(0,deep?16:5).flatMap(ref=>{
     try{const url=new URL(ref.url);if(!['http:','https:'].includes(url.protocol))return [];
@@ -71,11 +95,11 @@ export async function followUpBuddyWeb(p:{
               const scoped=p.poe&&!/path of exile 2|poe ?2/i.test(query)?'Path of Exile 2 '+query:query;
               if(block.name==='search')queries.push(scoped);
               let actualRef=ref;
-              let result=await bounded(ws.runTool(block.name,block.name==='search'?{query:scoped}:{ref,page:1},{signal:ctrl.signal}));
+              let result=block.name==='visit'?await visit(ref):await bounded(ws.runTool('search',{query:scoped},{signal:ctrl.signal}));
               const alternative=String(input.fallback_ref??'').trim().replace(/^\[|\]$/g,'').replace(/\.$/,'').toLowerCase();
               if(block.name==='visit'&&result.is_error&&calls-searches<maxReads&&alternative!==ref&&ws.refs.has(alternative)){
                 calls++;actualRef=alternative;
-                result=await bounded(ws.runTool('visit',{ref:alternative,page:1},{signal:ctrl.signal}));
+                result=await visit(alternative);
                 p.trace('web-fallback',{ok:!result.is_error,calls});
               }
               content=String(result.content).slice(0,8000);isError=!!result.is_error;
